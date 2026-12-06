@@ -1,5 +1,12 @@
 # Notes for coding agents
 
+## 项目工作规范
+
+- 每次在本项目执行任务前，先调用 `/anthropic-skills:ub-mode`。采用能完整解决问题的最小改动，保持代码库简洁、工作区整洁。
+- 确认无人使用后及时清理本任务产生的临时文件和已过时的文件。保留用户改动、其他会话的文件和仍在使用的产物。
+- 未经用户在当前对话明确要求，严禁计算、比较或核验哈希，也不得调用代为核验的工具；即使获准，也严禁重复核验。
+- 严禁 smoke test、冻结测试、无意义测试和重复验证。只做与本次改动直接相关的必要检查，已有有效结果就停止，不为走流程重跑。本节优先于项目内的例行验证建议。
+
 ## Subsystem design and review
 
 Before changing a documented subsystem, read its
