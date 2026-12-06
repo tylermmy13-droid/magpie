@@ -485,6 +485,26 @@ func TestGatewayKeepKeptUnlessSent(t *testing.T) {
 	}
 }
 
+func TestCurrencyAndClaudeSettingsKeptUnlessSent(t *testing.T) {
+	cur := settings.Defaults()
+	cur.TotalCurrency, cur.TrayCurrency = "cny", "cny"
+	cur.ClaudeNoExtraUsage, cur.ClaudeRegionHold, cur.TrayAnthropicMark = true, true, true
+	in, err := Merge([]byte(`{"theme":"dark"}`), cur, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.TotalCurrency != "cny" || in.TrayCurrency != "cny" || !in.ClaudeNoExtraUsage || !in.ClaudeRegionHold || !in.TrayAnthropicMark {
+		t.Fatal("a theme save dropped an omitted currency or Claude choice")
+	}
+	in, err = Merge([]byte(`{"totalCurrency":"usd","trayCurrency":"usd","claudeNoExtraUsage":false,"claudeRegionHold":false,"trayAnthropicMark":false}`), cur, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.TotalCurrency != "usd" || in.TrayCurrency != "usd" || in.ClaudeNoExtraUsage || in.ClaudeRegionHold || in.TrayAnthropicMark {
+		t.Fatal("an explicit currency or Claude choice was lost")
+	}
+}
+
 // What the allowance cards leave off (Yi_timeL on X): a save that doesn't
 // send cardHide (the tray panel, or a page from before it) keeps it, and
 // one that sends an empty list shows every part again.

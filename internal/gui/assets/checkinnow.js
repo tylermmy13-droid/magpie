@@ -121,7 +121,7 @@ window.ciAtFill = function (row, s) {
   const save = (v) => savePrefs({ ...prefsKeep(s), checkinAt: v });
   const who = el("div", "who");
   const sub = el("div", "sub", at ? t("From {at} each day, for every vendor's check-in", { at }) : t("As soon as each vendor's day starts"));
-  sub.title = t("A computer asleep then checks in when it wakes.");
+  sub.title = t("If this computer is asleep at check-in time, it checks in when it wakes.");
   who.append(el("div", "name", t("Check-in time for every vendor")), sub);
   const box = el("div", "warm-at" + (at ? " times" : ""));
   if (at) {
@@ -179,7 +179,7 @@ window.ciOwnAtFill = function (row, s, by, redraw = renderSettings) {
   const who = el("div", "who");
   const sub = el("div", "sub", at ? t("From {at} each day, for this provider only", { at })
     : s.checkinAt ? t("From {at} each day, as every vendor's check-in", { at: s.checkinAt }) : t("As soon as its day starts, as every vendor's check-in"));
-  sub.title = t("A computer asleep then checks in when it wakes.");
+  sub.title = t("If this computer is asleep at check-in time, it checks in when it wakes.");
   who.append(el("div", "name", t("This provider's check-in time")), sub);
   const box = el("div", "warm-at" + (at ? " times" : ""));
   if (at) {

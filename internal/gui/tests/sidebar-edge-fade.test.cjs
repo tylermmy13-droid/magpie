@@ -130,17 +130,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await frames(page);
         assert.equal(await mask(".side-scroll"), "none", "a list that fits doesn't fade");
 
-        // a window too short for Settings' tabs: the foot scrolls from its
-        // end and fades at its top, its line kept
+        // A short Settings list scrolls in its card above the button.
         await page.setViewportSize({ width: size.width, height: 340 });
         await page.locator("#side .side-foot #prefs").click();
         await page.locator("#side .nav-sub:not(.leaving) .nav-s").first().waitFor();
         await page.waitForFunction(() => !document.querySelector("#side .nav-sub.moving"));
         await frames(page);
-        assert.ok(await page.locator(".side-foot").evaluate((f) => f.scrollHeight > f.clientHeight + 1), "the foot overflows");
+        assert.ok(await page.locator(".side-foot .nav-sub").evaluate((f) => f.scrollHeight > f.clientHeight + 1), "the tab card overflows");
         if (artifacts) await page.screenshot({ path: path.join(artifacts, `edge-fade-${engine}-${size.name}-${lang}-foot.png`), clip: { x: 0, y: 0, width: 240, height: 340 } });
-        assert.deepEqual(await page.locator(".side-foot").evaluate((f) => [f.classList.contains("more-above"), f.classList.contains("more-below")]), [true, false]);
-        assert.match(await mask(".side-foot"), /#000 1px|rgb\(0, 0, 0\) 1px/, "the foot's line stays whole");
+        assert.equal(await mask(".side-foot"), "none", "the fixed foot needs no scroll fade");
 
         assert.deepEqual(errors, []);
         await context.close();

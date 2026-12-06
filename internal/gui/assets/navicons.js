@@ -77,6 +77,14 @@ window.navSubRefit = (box) => {
     for (const box of new Set(recs.map((r) => r.target).filter((x) => x.classList?.contains("nav-sub") && !x.classList.contains("leaving")))) window.navSubRefit(box);
   }).observe(side, { childList: true, subtree: true });
 }
+// The Settings button returns to the previous page; its disclosure also has arrow keys.
+$("#prefs").addEventListener("keydown", (e) => {
+  const expanded = e.currentTarget.getAttribute("aria-expanded");
+  if ((e.key === "ArrowUp" && expanded === "false") || (e.key === "ArrowDown" && expanded === "true")) {
+    e.preventDefault();
+    window.navFold("settings");
+  }
+});
 // v's row clicked: folded or unfolded when its list is the one there, else false
 window.navFold = (v) => {
   const r = v === "settings" ? $("#prefs") : $(`#nav button[data-view="${v}"]`);

@@ -13,13 +13,13 @@ const { chromium, webkit } = require("playwright");
 
 const assets = path.resolve(process.env.MAGPIE_ASSETS || path.resolve(__dirname, "../assets"));
 
-function serve(lang) {
+function serve(lang, theme) {
   return async (route) => {
     const url = new URL(route.request().url());
     const json = (data) => route.fulfill({ json: data });
-    if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:${JSON.stringify(lang)},theme:"light",web:false,sideGateway:{url:"http://127.0.0.1:3425",running:true,boot:true}};` });
+    if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:${JSON.stringify(lang)},theme:${JSON.stringify(theme)},web:false,sideGateway:{url:"http://127.0.0.1:3425",running:true,boot:true}};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
-    if (url.pathname === "/api/state") return json({ agents: [], profiles: [], settings: { lang, theme: "light" } });
+    if (url.pathname === "/api/state") return json({ agents: [], profiles: [], settings: { lang, theme } });
     if (url.pathname === "/api/providers") return json({ providers: [], presets: [], excluded: [], gateway: { url: "http://127.0.0.1:3425", running: true, window: true } });
     if (url.pathname === "/api/groups") return json({ groups: [] });
     if (url.pathname.startsWith("/api/")) return json({});
@@ -45,7 +45,7 @@ const drift = (page, ms) => page.evaluate((ms) => new Promise((done) => {
 const sizes = [
   { name: "wide", width: 1200, height: 760 },
   { name: "narrow", width: 760, height: 760, side: true },
-  { name: "short", width: 1200, height: 460 },
+  { name: "short", width: 1200, height: 460, over: true },
   // too short for the whole list: the foot scrolls, its end in sight
   { name: "tiny", width: 1200, height: 340, over: true },
 ];
@@ -63,8 +63,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       page.setDefaultNavigationTimeout(60000);
       const errors = [];
       page.on("pageerror", (e) => errors.push(e.message));
-      await page.route("**/*", serve(lang));
-      await page.goto("http://magpie.test/");
+      await page.route("**/*", serve(lang, lang === "zh" ? "dark" : "light"));
+      await page.goto("http://magpie.test/?view=providers");
       await page.waitForSelector("#nav button.on");
       assert.ok(await page.evaluate(() => document.body.classList.contains("side-nav")), "the sidebar shows");
       const prefs = page.locator("#side .side-foot #prefs");
@@ -93,9 +93,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       // the foot takes more of the sidebar while the tabs show, through a
       // class and not :has(), which Safari before 15.4 can't parse (#5919)
       const footMax = () => page.locator(".side-foot").evaluate((f) => getComputedStyle(f).maxHeight);
-      assert.equal(await footMax(), "80%", "the foot grows for the tabs");
-      const over = await page.locator(".side-foot").evaluate((f) => f.scrollHeight > f.clientHeight + 1);
-      assert.equal(over, !!size.over, "the foot scrolls only when the list can't fit");
+      const tabCard = page.locator(".side-foot > .nav-sub:not(.leaving)");
+      assert.equal(await tabCard.evaluate((box) => box.scrollHeight > box.clientHeight + 1), !!size.over, "only the tab card scrolls when the list can't fit");
+      assert.ok(await page.locator(".side-scroll").evaluate((box) => box.clientHeight > 0), "Settings leaves space for the main navigation");
       if (!size.over) assert.ok(await inSight(".nav-s.cur"), "the open tab is in sight");
 
       // a tab picked there: the button still where it was
@@ -104,8 +104,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.ok((await drift(page, 300)) < 1, "picking a tab leaves the button put");
       assert.ok(Math.abs((await prefs.boundingBox()).y - before.y) < 1);
 
-      // another page: the list folds away and the button never moved
-      await page.locator('#nav button[data-view="agents"]').click();
+      // The same button closes Settings and returns to the previous page.
+      await page.mouse.click(before.x + before.width / 2, before.y + before.height / 2);
+      await page.locator("#view-providers").waitFor({ timeout: 1500 });
       const closing = await drift(page, 600);
       await page.waitForFunction(() => !document.querySelector(".nav-sub"));
       assert.equal(await footMax(), "55%", "the foot goes back once they fold");

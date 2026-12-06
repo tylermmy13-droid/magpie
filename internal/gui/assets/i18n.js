@@ -4,6 +4,11 @@
 // works. {name} slots are filled by t(str, vars).
 const I18N = {
   zh: {
+    "Copy the detected URL and field so you can edit them": "填入检测到的余额 URL 和字段，方便修改",
+    "If this computer is asleep at check-in time, it checks in when it wakes.": "如果电脑在签到时间处于睡眠状态，唤醒后会补签。",
+    "No balance endpoint was found for this relay. Enter a Balance URL or try detection again.": "未找到此中转站的余额查询接口。请输入余额 URL，或重新检测。",
+    "magpie reads this key’s balance from the detected endpoint and checks for it daily. If the amount is wrong, enter your own Balance URL and field.": "magpie 从自动检测到的接口读取此密钥的余额，每天重新检测。若金额有误，请手动填写余额 URL 和字段。",
+    "Connected ({n})": "已接入（{n}）",
     "images": "图片",
     "subagent": "子 agent",
     "no rule": "没有规则命中",
@@ -6273,6 +6278,11 @@ const I18N = {
     "Template": "模板",
   },
   "zh-TW": {
+    "Copy the detected URL and field so you can edit them": "填入偵測到的餘額 URL 與欄位，方便修改",
+    "If this computer is asleep at check-in time, it checks in when it wakes.": "如果電腦在簽到時間處於睡眠狀態，喚醒後會補簽。",
+    "No balance endpoint was found for this relay. Enter a Balance URL or try detection again.": "找不到此中繼站的餘額查詢端點。請輸入餘額 URL，或重新偵測。",
+    "magpie reads this key’s balance from the detected endpoint and checks for it daily. If the amount is wrong, enter your own Balance URL and field.": "magpie 從自動偵測到的端點讀取此金鑰的餘額，每天重新偵測。若金額有誤，請手動填寫餘額 URL 與欄位。",
+    "Connected ({n})": "已連線（{n}）",
     "images": "圖片",
     "subagent": "子 agent",
     "no rule": "沒有規則命中",
@@ -12526,6 +12536,11 @@ const I18N = {
     "Template": "範本",
   },
   ja: {
+    "Copy the detected URL and field so you can edit them": "検出した残高 URL とフィールドを入力欄にコピーして編集",
+    "If this computer is asleep at check-in time, it checks in when it wakes.": "チェックイン時刻にスリープ中の場合は、復帰後にチェックインします。",
+    "No balance endpoint was found for this relay. Enter a Balance URL or try detection again.": "この中継の残高照会先が見つかりませんでした。残高 URL を入力するか、再検出してください。",
+    "magpie reads this key’s balance from the detected endpoint and checks for it daily. If the amount is wrong, enter your own Balance URL and field.": "magpie は検出した照会先からこのキーの残高を読み取り、毎日検出し直します。金額が正しくない場合は、残高 URL とフィールドを入力してください。",
+    "Connected ({n})": "接続済み（{n}）",
     "images": "画像",
     "subagent": "サブエージェント",
     "no rule": "ルールなし",
@@ -18781,6 +18796,11 @@ const I18N = {
     "Template": "テンプレート",
   },
   de: {
+    "Copy the detected URL and field so you can edit them": "Erkannte Guthaben-URL und erkanntes Feld zum Bearbeiten übernehmen",
+    "If this computer is asleep at check-in time, it checks in when it wakes.": "Wenn der Computer zur Check-in-Zeit im Ruhezustand ist, holt er den Check-in beim Aufwachen nach.",
+    "No balance endpoint was found for this relay. Enter a Balance URL or try detection again.": "Für dieses Relay wurde kein Guthaben-Endpunkt gefunden. Gib eine Guthaben-URL ein oder starte die Erkennung erneut.",
+    "magpie reads this key’s balance from the detected endpoint and checks for it daily. If the amount is wrong, enter your own Balance URL and field.": "magpie liest das Guthaben dieses Schlüssels am erkannten Endpunkt und sucht täglich erneut danach. Falls der Betrag nicht stimmt, gib eine eigene Guthaben-URL und ein eigenes Feld ein.",
+    "Connected ({n})": "Verbunden ({n})",
     "images": "Bilder",
     "subagent": "Subagent",
     "no rule": "keine Regel",

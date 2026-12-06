@@ -66,8 +66,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.locator(".nav-s[data-of=setTab-network]").click();
       await page.waitForFunction(() => document.querySelector("#setTab-network").classList.contains("on"));
 
-      // Settings' row clicked again folds its list; Settings stays open on its tab
-      await prefs.click();
+      // Its chevron folds the list while Settings stays open on the same tab.
+      await chev.click();
       await folded(page);
       assert.equal(await prefs.getAttribute("aria-expanded"), "false");
       assert.ok(await chev.isVisible(), "the chevron stays, to unfold it again");
@@ -81,14 +81,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.ok(a, "the chevron sits inside the row");
       assert.ok(b, "the chevron has a colour");
 
-      // and again unfolds it
-      await prefs.click();
+      // The keyboard can unfold the list while keeping the Settings page.
+      await prefs.press("ArrowUp");
       await open(page).first().waitFor();
       assert.equal(await open(page).count(), 8);
       assert.equal(await prefs.getAttribute("aria-expanded"), "true");
 
       // folded, away and back: it stays folded, its chevron there to open it
-      await prefs.click();
+      await prefs.press("ArrowDown");
       await folded(page);
       await page.locator('#nav button[data-view="agents"]').click();
       await page.waitForFunction(() => !document.querySelector("#prefs").classList.contains("on"));

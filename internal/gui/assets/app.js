@@ -80,7 +80,7 @@ if (window.bootPrefs) setLocale(window.bootPrefs.lang);
 let state = { agents: [], profiles: [], catalog: "", settings: {} };
 let prefs = null; // the settings page: theme, lang, version, dir, gateway
 let providers = null; // { providers, presets, gateway }
-let view = "agents";
+let view = "agents", settingsFrom = view;
 let backTo = null, jumpNext = false; // Back (jumpFrom)
 let showAllAgents = false; // the agents no one has set anything on, folded away
 // under them, the ones hidden by hand: a fold of their own, shut until asked
@@ -482,6 +482,7 @@ function directSaid(a, opt) {
 // Rows in the shape of the list while magpie first reads the agents; a
 // reload keeps the rows it has until the new ones are in.
 function renderAgentsLoading() {
+  $("#agentsSection").hidden = true;
   const page = $("#view-agents");
   page.classList.add("loading");
   page.setAttribute("aria-busy", "true");
@@ -529,6 +530,9 @@ function renderAgents() {
     list.append(e);
   }
   const { shown: used, folded } = arrangeAgents();
+  const connected = used.filter((a) => a.wired).length;
+  $("#agentsSection").hidden = mode === "panel" || !connected;
+  $("#agentsSection h2").textContent = t("Connected ({n})", { n: connected });
   if (mode === "panel") $("#ptabN").textContent = state.agents.length || "";
   const agentRow = (a, inFold) => {
     const row = el("div", "row agent");
@@ -1591,16 +1595,16 @@ function expandLink(a) {
     const own = want && agentPrefsOf(a);
     // its sheet's rows (agentcompact.js: Context window, a plugin agent's
     // settings, Advanced) drawn with it, so it measures once
-    const compact = own && !window.agentCompactFill;
+    const compact = own && !window.agentCompactFill, windows = own && a.fields.length && !window.agentWindowFill;
     // and Kimi Code's Subagents line (kimisub.js) and Hermes's other
     // profiles and side tasks (hermesrows.js) are there to measure
     const kim = want && subLine(a) && !window.kimiSubLine, spd = want && speedOf(a) && !window.speedField, hrm = want && a.fields.some(hermesBot) && !window.hermesRows;
     // sheet measures once: its settings are read first (#5360, chiperman)
-    if ((own && (!prefs || compact)) || kim || spd || hrm) {
+    if ((own && (!prefs || compact || windows)) || kim || spd || hrm) {
       const label = [...b.childNodes];
       b.disabled = true;
       saving(b, t("Loading…"));
-      try { await Promise.all([own && !prefs && loadSettings(), compact && import("./agentcompact.js"), kim && import("./kimisub.js"), spd && import("./agentspeed.js"), hrm && import("./hermesrows.js")]); }
+      try { await Promise.all([own && !prefs && loadSettings(), compact && import("./agentcompact.js"), windows && import("./agentwindow.js"), kim && import("./kimisub.js"), spd && import("./agentspeed.js"), hrm && import("./hermesrows.js")]); }
       catch (e) { if (request === agentExpandRequest && b.isConnected) statusErr(e); return; }
       finally { b.disabled = false; doneSaving(b); b.replaceChildren(...label); }
       if (request !== agentExpandRequest || !b.isConnected || view !== "agents") return;
@@ -22971,6 +22975,7 @@ async function show(v) {
   // the opening counted for its partners (plugins.js pmOpen, provider.CountPage)
   if (v !== view && v === "plugins") window.pmOpen?.(pluginUpdates);
   const toAgents = v === "agents" && v !== view;
+  if (v === "settings" && v !== view) settingsFrom = view;
   view = v;
   renderBack();
   window.hideAccounts?.page();
@@ -23217,7 +23222,11 @@ async function openSettingsAt(e, tab, row) {
   void row.offsetWidth; // the light goes again on a second click
   row.classList.add("flash");
 }
-$("#prefs").onclick = () => { window.navFold?.("settings") || openSettings(); $("#prefs").blur(); };
+$("#prefs").onclick = (e) => {
+  if (e.target.closest(".nav-fold") && window.navFold?.("settings")) return;
+  if (view === "settings") show(settingsFrom); else openSettings();
+  if (e.detail) e.currentTarget.blur();
+};
 // Settings' search from any page (canlee886 on X): it finds the settings of
 // every page, finder.js. Back goes to the page it was brought up from
 async function findAnywhere() {
