@@ -18,13 +18,15 @@ function held() {
   return { promise, release };
 }
 
-async function openPage(t, engine, lang = "en", width = 1180, reducedMotion = "no-preference") {
+async function openPage(t, engine, lang = "en", width = 1180, reducedMotion = "no-preference", holdWindow = false) {
   const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
   const page = await browser.newPage({ viewport: { width, height: 1000 }, reducedMotion });
   page.setDefaultTimeout(8000);
   page.setDefaultNavigationTimeout(60000);
   const errors = [], settingsAsked = held(), settings = held(), compactAsked = held(), compact = held();
-  t.after(async () => { settings.release(); compact.release(); await browser.close(); });
+  const windowAsked = held(), windowModule = held();
+  if (!holdWindow) windowModule.release();
+  t.after(async () => { settings.release(); compact.release(); windowModule.release(); await browser.close(); });
   let reads = 0, fail = false;
   page.on("pageerror", (e) => errors.push(e.message));
   await page.addInitScript(() => {
@@ -43,7 +45,7 @@ async function openPage(t, engine, lang = "en", width = 1180, reducedMotion = "n
     const url = new URL(route.request().url()), json = (data) => route.fulfill({ json: data });
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs={lang:${JSON.stringify(lang)},theme:"light",web:false};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
-    if (url.pathname === "/api/state") return json({ agents: [agentRow("codex", "Codex"), agentRow("claude", "Claude Code"), agentRow("grok", "Grok Build"), agentRow("goose", "Goose")], profiles: [], settings: { lang, theme: "light" } });
+    if (url.pathname === "/api/state") return json({ agents: [agentRow("codex", "Codex"), agentRow("claude", "Claude Code"), agentRow("grok", "Grok Build"), { ...agentRow("goose", "Goose"), fields: [], models: { listed: 1, shown: 1, menu: 1 }, noNames: true }], profiles: [], settings: { lang, theme: "light" } });
     if (url.pathname === "/api/settings") {
       reads++;
       settingsAsked.release();
@@ -57,6 +59,7 @@ async function openPage(t, engine, lang = "en", width = 1180, reducedMotion = "n
     if (url.pathname === "/api/providers") return json({ providers: [], presets: [], excluded: [], gateway: { running: true, window: true } });
     if (url.pathname.startsWith("/api/")) return json({});
     if (url.pathname === "/agentcompact.js") { compactAsked.release(); await compact.promise; }
+    if (url.pathname === "/agentwindow.js") { windowAsked.release(); await windowModule.promise; }
     const file = path.join(assets, url.pathname === "/" ? "index.html" : url.pathname);
     const contentType = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" }[path.extname(file)];
     try { await route.fulfill({ body: await fs.readFile(file), contentType }); }
@@ -64,7 +67,7 @@ async function openPage(t, engine, lang = "en", width = 1180, reducedMotion = "n
   });
   await page.goto("http://magpie.test/?view=agents");
   await link(page, "codex").waitFor();
-  return { page, errors, settingsAsked, settings, compactAsked, compact, reads: () => reads, fail: (v) => { fail = v; } };
+  return { page, errors, settingsAsked, settings, compactAsked, compact, windowAsked, windowModule, reads: () => reads, fail: (v) => { fail = v; } };
 }
 
 async function slideEndsWhole(page, id) {
@@ -86,7 +89,10 @@ async function slideEndsWhole(page, id) {
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   for (const lang of languages) for (const width of [1180, 560]) {
     test(`${engine} ${lang} ${width}: first Details waits for settings and ends at its full height`, async (t) => {
-      const f = await openPage(t, engine, lang, width), { page } = f;
+      const f = await openPage(t, engine, lang, width, "no-preference", true), { page } = f;
+      const connected = page.locator("#agentsSection h2");
+      await connected.waitFor();
+      assert.match(await connected.textContent(), /4/, "the heading counts connected agents");
       const shut = await page.locator(row("codex")).boundingBox();
       await link(page, "codex").click();
       await f.settingsAsked.promise;
@@ -96,7 +102,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await f.compactAsked.promise;
       assert.equal(await page.locator(row("codex") + " .ag-exp").count(), 0, "no partial Details while its last settings row loads");
       f.compact.release();
-      await page.locator(row("codex") + " .ag-prefs .agent-compact").waitFor();
+      await f.windowAsked.promise;
+      assert.equal(await page.locator(row("codex") + " .ag-exp").count(), 0, "the context-window control must be ready before the first frame");
+      f.windowModule.release();
+      await page.locator(row("codex") + " .ag-prefs .agent-window").waitFor();
       const full = await slideEndsWhole(page, "codex");
       assert(full > shut.height + 100, "the whole settings list is present");
       assert.equal(await page.locator("#view-agents").evaluate((v) => v.scrollTop), 0, "opening never scrolls the page");

@@ -170,7 +170,7 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 		r.systemRaw = []json.RawMessage{a.System}
 	}
 	if !facts {
-		r.askedTTL = askedCacheTTL(&a)
+		r.askedTTL, r.bareTTL = askedCacheTTL(&a)
 	}
 	if clientMarks {
 		var err error
@@ -314,7 +314,7 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 			}
 			continue
 		}
-		if t.Name == "DeferredToolPlaceholder" {
+		if t.Name == placeholderTool {
 			// only keeps Anthropic's deferred loading on; never to be called
 			continue
 		}
@@ -603,8 +603,18 @@ func claudeVersionOf(model string) (major, minor int, ok bool) {
 // asked for unless the request names its own display. A provider that
 // refuses display has it taken out after (withoutRefusedShapes).
 func adaptiveThinking(body []byte) []byte {
-	th := gjson.GetBytes(body, "thinking")
-	if th.Get("type").String() != "enabled" || !adaptiveOnly(gjson.GetBytes(body, "model").String()) {
+	if !adaptiveOnly(topGet(body, "model").String()) {
+		return body
+	}
+	return asAdaptive(body)
+}
+
+// asAdaptive is body's thinking "enabled" made adaptive as adaptiveThinking
+// makes it, whatever the model's name: for a model its upstream said takes
+// thinking adaptively alone (adaptiveNeededRefusal).
+func asAdaptive(body []byte) []byte {
+	th := topGet(body, "thinking")
+	if th.Get("type").String() != "enabled" {
 		return body
 	}
 	thinking := map[string]any{"type": "adaptive", "display": "summarized"}
@@ -616,12 +626,12 @@ func adaptiveThinking(body []byte) []byte {
 	// made of the budget would be read first by the next magpie, and by
 	// parseAnthropicRequest, over it (a High asked as 31999 went on as max;
 	// DIYgod on X)
-	if gjson.GetBytes(body, "output_config.effort").String() == "" && turnEffort(body) == "" {
+	if topGet(body, "output_config").Get("effort").String() == "" && turnEffort(body) == "" {
 		if e := effortOfBudget(int(th.Get("budget_tokens").Int())); e != "" {
 			if e == "xhigh" {
 				e = "max" // a budget can't tell xhigh from max (budgetOf), and 4.6 has no xhigh
 			}
-			oc, _ := gjson.GetBytes(body, "output_config").Value().(map[string]any)
+			oc, _ := topGet(body, "output_config").Value().(map[string]any)
 			if oc == nil {
 				oc = map[string]any{}
 			}
@@ -707,11 +717,11 @@ func thinkingOffOf(model string) thinkingOff {
 // body names none, the request path's. Any other request, other vendors'
 // models' and older Claudes' included, goes byte for byte as it came.
 func thinkingOffAsTaken(body []byte, path string) []byte {
-	t := gjson.GetBytes(body, "thinking.type").String()
+	t := topGet(body, "thinking").Get("type").String()
 	if t != "disabled" && t != "between_tools" {
 		return body
 	}
-	model := gjson.GetBytes(body, "model").String()
+	model := topGet(body, "model").String()
 	if model == "" {
 		model = path
 	}
@@ -735,7 +745,7 @@ func thinkingOffAsTaken(body []byte, path string) []byte {
 			effortTo = "high"
 		}
 	case offBetweenTools:
-		if th := gjson.GetBytes(body, "thinking"); t == "between_tools" && len(th.Map()) == 1 && !aboveHigh {
+		if th := topGet(body, "thinking"); t == "between_tools" && len(th.Map()) == 1 && !aboveHigh {
 			return body
 		}
 		// between_tools takes no other field (display, budget_tokens)
@@ -760,7 +770,7 @@ func thinkingOffAsTaken(body []byte, path string) []byte {
 		q["thinking"] = thinking
 	} else {
 		delete(q, "thinking")
-		if n := gjson.GetBytes(body, "max_tokens").Int(); n > 0 && n < classifierRoom {
+		if n := topGet(body, "max_tokens").Int(); n > 0 && n < classifierRoom {
 			q["max_tokens"] = n + classifierRoom
 		}
 	}
@@ -796,12 +806,12 @@ var thinkingOffRefused = lazyre.New(`(?i)thinking\.type\.disabled\W+is not suppo
 // withBetweenTools is body with its thinking turned off as Sonnet 5.5
 // asks it, at effort high at most; false when body doesn't turn it off.
 func withBetweenTools(body []byte) ([]byte, bool) {
-	if gjson.GetBytes(body, "thinking.type").String() != "disabled" {
+	if topGet(body, "thinking").Get("type").String() != "disabled" {
 		return nil, false
 	}
 	fields := map[string]any{"thinking": map[string]any{"type": "between_tools"}}
 	if e := outputConfigEffort(body); e == "xhigh" || e == "max" {
-		oc, _ := gjson.GetBytes(body, "output_config").Value().(map[string]any)
+		oc, _ := topGet(body, "output_config").Value().(map[string]any)
 		if oc == nil {
 			oc = map[string]any{}
 		}
@@ -849,7 +859,7 @@ func samplingAsTaken(body []byte, path string) []byte {
 	if !hasSampling(body) {
 		return body
 	}
-	model := gjson.GetBytes(body, "model").String()
+	model := topGet(body, "model").String()
 	if model == "" {
 		model = path
 	}
@@ -860,14 +870,15 @@ func samplingAsTaken(body []byte, path string) []byte {
 }
 
 func hasSampling(body []byte) bool {
-	r := gjson.GetManyBytes(body, "temperature", "top_p", "top_k")
-	return r[0].Exists() || r[1].Exists() || r[2].Exists()
+	return topGet(body, "temperature").Exists() || topGet(body, "top_p").Exists() || topGet(body, "top_k").Exists()
 }
 
 // samplingDeprecated is a Claude refusing a sampling parameter, as Haiku
 // 5.5 does: "`temperature` is deprecated for this model." (and `top_p`,
-// `top_k`).
-var samplingDeprecated = lazyre.New("(?i)\\b(?:temperature|top_p|top_k)`?\\W+is (?:deprecated|not supported) for this model")
+// `top_k`), or an upstream in OpenAI's words, as Copilot answers its Auto
+// pick: "Unsupported parameter: 'temperature' is not supported with this
+// model." (plugins#2053).
+var samplingDeprecated = lazyre.New("(?i)\\b(?:temperature|top_p|top_k)`?\\W+is (?:deprecated|not supported) (?:for|with) this model")
 
 // withoutSampling is body without temperature, top_p and top_k; false
 // when it has none of them.
@@ -1046,6 +1057,15 @@ func anthropicBody(r *Request, model, host string, replay bool) []byte {
 				if isVideo(p) && !r.videoOff {
 					b := videoBlock(p)
 					b.CacheControl = partMark(p.cache)
+					rest = append(rest, b)
+					break
+				}
+				if isAudio(p) && p.Data != "" && r.audioOn && m.Role == "user" {
+					// the video block's shape under its own type, the
+					// user's and inline: agy-cli's plugin takes no sound
+					// by its address, nor one in the model's turn
+					b := imageBlock(p)
+					b.Type, b.CacheControl = "audio", partMark(p.cache)
 					rest = append(rest, b)
 					break
 				}
@@ -1467,13 +1487,14 @@ func decodeAnthropic(data string, emit func(Event)) error {
 			Signature string `json:"signature"`
 		} `json:"content_block"`
 		Delta struct {
-			Type            string `json:"type"`
-			Text            string `json:"text"`
-			PartialJSON     string `json:"partial_json"`
-			Thinking        string `json:"thinking"`
-			EstimatedTokens *int   `json:"estimated_tokens"`
-			Signature       string `json:"signature"`
-			StopReason      string `json:"stop_reason"`
+			Type            string  `json:"type"`
+			Text            string  `json:"text"`
+			PartialJSON     string  `json:"partial_json"`
+			Thinking        string  `json:"thinking"`
+			EstimatedTokens *int    `json:"estimated_tokens"`
+			Signature       string  `json:"signature"`
+			StopReason      string  `json:"stop_reason"`
+			StopSequence    *string `json:"stop_sequence"`
 			// auto mode's review of the reply's calls (automode.go)
 			SafeguardResults json.RawMessage `json:"safeguard_results"`
 			StopDetails      json.RawMessage `json:"stop_details"`
@@ -1535,7 +1556,7 @@ func decodeAnthropic(data string, emit func(Event)) error {
 		}
 	case "message_delta":
 		if ev.Delta.StopReason != "" {
-			emit(Event{Kind: KStop, Stop: stopFromAnthropic(ev.Delta.StopReason)})
+			emit(Event{Kind: KStop, Stop: stopFromAnthropic(ev.Delta.StopReason), AnthropicStop: ev.Delta.StopReason, StopSequence: ev.Delta.StopSequence})
 		}
 		var review json.RawMessage
 		if r := ev.Delta.SafeguardResults; len(r) > 0 && string(r) != "null" {
@@ -1544,7 +1565,10 @@ func decodeAnthropic(data string, emit func(Event)) error {
 		emit(Event{Kind: KUsage, Usage: ev.Usage.usage(), SafeguardResults: review, StopDetails: stopDetails(ev.Delta.StopDetails)})
 	case "error":
 		code, status, said := filterRefused(data)
-		emit(Event{Kind: KError, Text: cmp.Or(ev.Error.Message, ev.Error.Type, streamErrorText(data)), Code: code, Status: status, Said: said})
+		if status == 0 {
+			status = namedEventStatus(data)
+		}
+		emit(Event{Kind: KError, Text: cmp.Or(ev.Error.Message, ev.Error.Type, streamErrorText(data)), Code: code, Status: status, Said: said, Resets: saidResets(data, time.Now())})
 	}
 	return nil
 }
@@ -1576,6 +1600,46 @@ type aUsage struct {
 	// model's call, billed at its rates and in no total above (#6977).
 	// It is read, never told: anthropic() leaves it out.
 	Iterations []aIteration `json:"iterations,omitempty"`
+	// Quota: as cUsage's. It is read, never told: anthropic() leaves it
+	// out.
+	Quota json.RawMessage `json:"quota,omitempty"`
+	// Estimated: how much of the counts above a plugin told the client
+	// without its vendor counting them for this reply, as cUsage's
+	// MagpieEstimated, the cache too: the agy-cli plugin's tool drained
+	// from a generation that already ran is told that generation's
+	// window as read, which Claude Code reads as how full its context
+	// is, while no model call ran for it (plugins#1917, #8773). Told,
+	// never booked (Usage.real). It is read, never told: anthropic()
+	// leaves it out.
+	Estimated *aCounts `json:"magpie_estimated,omitempty"`
+	// Deferred: what a plugin counted of its vendor's calls the counts
+	// above leave out, as cUsage's MagpieDeferred: agy-cli's reply that
+	// spans two native calls tells the latest call's prompt, the
+	// context's size, and the earlier call's comes here. Booked, never
+	// told (Usage.billed); anthropic() leaves it out.
+	Deferred *aCounts `json:"magpie_deferred,omitempty"`
+}
+
+// aCounts is a plugin's private count of a reply's tokens, in Anthropic's
+// names (aUsage's Estimated and Deferred).
+type aCounts struct {
+	InputTokens              int `json:"input_tokens"`
+	OutputTokens             int `json:"output_tokens"`
+	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+}
+
+// usage is c as magpie counts, nil when it counts nothing.
+func (c *aCounts) usage() *Usage {
+	if c == nil {
+		return nil
+	}
+	u := Usage{Input: max(c.InputTokens, 0), Output: max(c.OutputTokens, 0),
+		CacheRead: max(c.CacheReadInputTokens, 0), CacheWrite: max(c.CacheCreationInputTokens, 0)}
+	if u == (Usage{}) {
+		return nil
+	}
+	return &u
 }
 
 // aIteration is one entry of usage.iterations: "message" for the
@@ -1601,7 +1665,8 @@ type aOutputDetails struct {
 }
 
 func (u aUsage) usage() Usage {
-	out := Usage{Input: u.InputTokens, Output: u.OutputTokens, CacheRead: u.CacheReadInputTokens, CacheWrite: u.CacheCreationInputTokens, cacheUnknown: u.CacheUnknown}
+	out := Usage{Input: u.InputTokens, Output: u.OutputTokens, CacheRead: u.CacheReadInputTokens, CacheWrite: u.CacheCreationInputTokens, cacheUnknown: u.CacheUnknown,
+		Counted: quotaModel(u.Quota)}
 	if c := u.CacheCreation; c != nil {
 		out.cacheCreationReported = true
 		out.cacheCreationHasCounts = c.Ephemeral5m+c.Ephemeral1h > 0
@@ -1611,6 +1676,7 @@ func (u aUsage) usage() Usage {
 	if d := u.OutputTokensDetails; d != nil {
 		out.Reasoning = d.ThinkingTokens
 	}
+	out.Estimated, out.Deferred = u.Estimated.usage(), u.Deferred.usage()
 	// the list is cumulative, so one with no advisor call in it says
 	// nothing that replaces an earlier one's
 	if len(u.Iterations) > 0 {
@@ -1676,6 +1742,25 @@ func stopToAnthropic(s string) string {
 	return "end_turn"
 }
 
+// anthropicStop is the reply's Messages stop_reason and stop_sequence: a
+// Messages reason the shared Stop vocabulary folds (stop_sequence,
+// pause_turn, model_context_window_exceeded) comes back as it was, unless
+// a later event or a tool call read from the text changed the ending.
+// Other APIs' finish reasons get the usual Messages mapping.
+func (res Result) anthropicStop() (string, *string) {
+	stop := stopToAnthropic(res.Stop)
+	switch res.AnthropicStop {
+	case "stop_sequence", "pause_turn", "model_context_window_exceeded":
+		if stopFromAnthropic(res.AnthropicStop) == res.Stop {
+			stop = res.AnthropicStop
+		}
+	}
+	if stop == "stop_sequence" {
+		return stop, res.StopSequence
+	}
+	return stop, nil
+}
+
 // anthropicEncoder writes events as an Anthropic event stream.
 type anthropicEncoder struct {
 	id    string
@@ -1695,6 +1780,9 @@ type anthropicEncoder struct {
 	// the open text block is such a line's
 	cite  citer
 	cited bool
+	// req is the client's request, whose estimated prompt message_start
+	// tells when the upstream counted none by then (startUsage)
+	req *Request
 }
 
 // anthropicID is a reply's id as Anthropic's API gives one, msg_…: an
@@ -1778,7 +1866,7 @@ func (e *anthropicEncoder) start(ev Event) {
 	}
 	e.w.event("message_start", map[string]any{"type": "message_start", "message": map[string]any{
 		"id": id, "type": "message", "role": "assistant", "model": model, "content": []any{},
-		"stop_reason": nil, "stop_sequence": nil, "usage": ev.Usage.anthropic()}})
+		"stop_reason": nil, "stop_sequence": nil, "usage": startUsage(ev.Usage, e.req)}})
 }
 
 func (e *anthropicEncoder) close() {
@@ -1960,6 +2048,7 @@ func (e *anthropicEncoder) event(ev Event) {
 			failed["code"] = ev.Code // preserve the upstream error type, including refusals
 		}
 		saidError(failed, ev.Said)
+		resetsSaid(failed, ev.Resets)
 		e.w.event("error", map[string]any{"type": "error", "error": failed})
 	}
 	e.col.add(ev)
@@ -1987,7 +2076,8 @@ func (e *anthropicEncoder) finish() {
 	e.cite.flush(e.sayCited)
 	e.close()
 	res := e.col.finish()
-	delta := map[string]any{"stop_reason": stopToAnthropic(res.Stop), "stop_sequence": nil}
+	stop, sequence := res.anthropicStop()
+	delta := map[string]any{"stop_reason": stop, "stop_sequence": sequence}
 	if len(res.SafeguardResults) > 0 {
 		delta["safeguard_results"] = res.SafeguardResults
 	}
@@ -2046,8 +2136,9 @@ func renderAnthropic(res Result, model string) []byte {
 	if res.Model != "" {
 		model = res.Model
 	}
+	stop, sequence := res.anthropicStop()
 	reply := map[string]any{"id": id, "type": "message", "role": "assistant", "model": model,
-		"content": content, "stop_reason": stopToAnthropic(res.Stop), "stop_sequence": nil, "usage": res.Usage.anthropic()}
+		"content": content, "stop_reason": stop, "stop_sequence": sequence, "usage": res.Usage.anthropic()}
 	if len(res.SafeguardResults) > 0 {
 		reply["safeguard_results"] = res.SafeguardResults
 	}

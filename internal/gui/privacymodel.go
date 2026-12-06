@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/yetone/magpie/internal/masking"
 	"github.com/yetone/magpie/internal/pii"
@@ -26,15 +27,30 @@ type privacyModelJSON struct {
 	Folder    string `json:"folder"`
 	FolderSet bool   `json:"folderSet,omitempty"`
 	pii.Moving
+	// RunOn is where Privacy Filter runs, the user's pick
+	// (settings.RedactModelDevice, pii.SetDevice): "" for pf-serve's own,
+	// "cpu", or a GPU's id; Devices are the GPUs to pick from, Listing
+	// while pf-serve lists them. Only while Privacy Filter is the model
+	// and on disk, and has a GPU to pick or a pick made.
+	RunOn        string       `json:"runOn,omitempty"`
+	Devices      []pii.Device `json:"devices,omitempty"`
+	Listing      bool         `json:"listing,omitempty"`
 	MinScore     float64      `json:"minScore"`
 	DefaultScore float64      `json:"defaultScore"`
 	Models       []pii.Status `json:"models"`
 }
 
-// modelOf and models are pii's; vars for tests.
-var modelOf, models = pii.Of, pii.Models
+// modelOf, models, moveState, devicesOf and setDevice are pii's; vars for
+// tests.
+var modelOf, models, moveState, devicesOf, setDevice = pii.Of, pii.Models, pii.MoveState, pii.Devices, pii.SetDevice
 
 func privacyModelState() privacyModelJSON {
+	// The move's state goes first, and the folder and whether the user
+	// picked it come from the one settings read after it: a move saves the
+	// new folder before it says it is done, so done means the folder read
+	// after is the new one. Read the other way, a move ending in between
+	// said done with the old folder, and the page stopped asking (#7767).
+	moving := moveState()
 	st := settings.Load()
 	on := masking.ModelWanted(st)
 	m := modelOf(pii.Choose(st.RedactModelName, on))
@@ -42,13 +58,18 @@ func privacyModelState() privacyModelJSON {
 	for _, m := range models() {
 		out.Models = append(out.Models, m.Now())
 	}
-	out.Folder, out.FolderSet, out.Moving = tilde(pii.Root()), pii.Custom(), pii.MoveState()
+	out.Folder, out.FolderSet, out.Moving = tilde(pii.RootOf(st)), st.RedactModelDir != "", moving
+	if out.Model == pii.PrivacyFilter && out.Installed {
+		var known bool
+		out.Devices, known = devicesOf()
+		out.Listing, out.RunOn = !known, st.RedactModelDevice
+	}
 	return out
 }
 
 // privacyModelRoutes: GET /api/privacy-model is its state; POST with
-// {"do": "on" | "off" | "cancel" | "remove" | "pick" | "score", "model": id,
-// "score": s} turns
+// {"do": "on" | "off" | "cancel" | "remove" | "pick" | "score" | "folder" |
+// "device", "model": id, "score": s, "device": d} turns
 // it on (as model, or the one it would use: downloading it first, and
 // saving it on once that is done), off (a download is stopped, the model
 // let go and kept), stops a download, turns it off and deletes every
@@ -57,7 +78,8 @@ func privacyModelState() privacyModelJSON {
 // the pick is kept for turning it on; score keeps s as the threshold of
 // model (the one masking uses, with none), 0 for its default; folder moves
 // the downloaded models to dir (the system's picker for "", magpie's cache
-// for "default") in the background, which the state's moving says.
+// for "default") in the background, which the state's moving says; device
+// runs Privacy Filter on d ("" its own pick, "cpu", or a GPU's id).
 func privacyModelRoutes(mux *http.ServeMux, w Windows) {
 	mux.HandleFunc("GET /api/privacy-model", func(rw http.ResponseWriter, r *http.Request) {
 		writeJSON(rw, privacyModelState())
@@ -68,13 +90,15 @@ func privacyModelRoutes(mux *http.ServeMux, w Windows) {
 			Model string  `json:"model"`
 			Score float64 `json:"score"`
 			Dir   string  `json:"dir"`
+			// Device is do "device"'s
+			Device string `json:"device"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
 			return
 		}
-		if in.Model != "" && in.Model != pii.PrivacyFilter && in.Model != pii.AstrLinkGuard {
-			fail(rw, fmt.Errorf("model is %s or %s, not %q", pii.PrivacyFilter, pii.AstrLinkGuard, in.Model))
+		if in.Model != "" && !slices.ContainsFunc(models(), func(m pii.Model) bool { return m.ID() == in.Model }) {
+			fail(rw, fmt.Errorf("unknown local masking model %q", in.Model))
 			return
 		}
 		st := settings.Load()
@@ -102,6 +126,8 @@ func privacyModelRoutes(mux *http.ServeMux, w Windows) {
 				dir = ""
 			}
 			err = pii.MoveTo(dir)
+		case "device":
+			err = setDevice(in.Device)
 		case "score":
 			id := in.Model
 			if id == "" {
@@ -144,7 +170,7 @@ func privacyModelRoutes(mux *http.ServeMux, w Windows) {
 				}
 			}
 		default:
-			err = fmt.Errorf("do is on, off, cancel, remove, pick, folder or score, not %q", in.Do)
+			err = fmt.Errorf("do is on, off, cancel, remove, pick, folder, score or device, not %q", in.Do)
 		}
 		if err != nil {
 			fail(rw, err)
@@ -160,7 +186,11 @@ func privacyModelRoutes(mux *http.ServeMux, w Windows) {
 // is stopped; was is let go once id masks.
 func turnOn(id, was string) error {
 	m := modelOf(id)
-	if !m.Supported() {
+	installed := m.Installed()
+	if !m.Supported() || !installed && !m.ManagesWeights() {
+		if why := m.Now().Failed; why != "" {
+			return fmt.Errorf("%s", why)
+		}
 		return fmt.Errorf("the local masking model doesn't run on this system yet")
 	}
 	for _, o := range models() {
@@ -176,7 +206,7 @@ func turnOn(id, was string) error {
 			m.Warm()
 		}
 	}
-	if m.Installed() {
+	if installed {
 		on()
 		return nil
 	}

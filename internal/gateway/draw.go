@@ -408,7 +408,7 @@ func DrawersOf(p provider.Provider, avail func() []catalog.Model) []catalog.Mode
 		// Google AI Studio plugin).
 		var out []catalog.Model
 		for _, m := range avail() {
-			if p.ModelKind(m.ID) == provider.KindVideo {
+			if k := p.ModelKind(m.ID); k != "" && k != provider.KindImage {
 				continue
 			}
 			// or one the plugin says gives images alone, whatever its name
@@ -470,14 +470,17 @@ func drawersOf(p provider.Provider) []catalog.Model {
 		}
 	}
 	// those the user said draw, whatever their list or name says, and
-	// none they said makes videos (#1399)
+	// none they said makes videos or speech (#1399)
 	for _, id := range p.KindModels(provider.KindImage) {
 		if !have[id] {
 			have[id] = true
 			out = append(out, kindModel(p, id))
 		}
 	}
-	return slices.DeleteFunc(out, func(m catalog.Model) bool { return p.ModelKind(m.ID) == provider.KindVideo })
+	return slices.DeleteFunc(out, func(m catalog.Model) bool {
+		k := p.ModelKind(m.ID)
+		return k != "" && k != provider.KindImage
+	})
 }
 
 // OfferedDrawers are Drawers less those the user unticked in p's editor
@@ -545,6 +548,11 @@ func AutoDrawer() string {
 		}
 		// one unticked in its editor isn't Automatic's choice
 		for _, m := range OfferedDrawers(p) {
+			if m.PickedOnly {
+				// another magpie's WorkBuddy, as its own Automatic
+				// never picks one (hxy920830 on X)
+				continue
+			}
 			if drawsCodex(p) && m.ID != codexDrawer {
 				// Codex CLI draws with gpt-image-2 only; a plan may be
 				// refused the others (chatgpt.com: 403, #545)
@@ -760,7 +768,7 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 				fail(400, "no model to draw with: Codex's provider has no matching image model and magpie's Settings → Models → Images → Image generation has none enabled")
 				return
 			}
-			if off, isOff := provider.SwitchedOff(d.Model); isOff {
+			if off, isOff := provider.SwitchedOff(d.Model); isOff && nameTold(r, d.Model) {
 				fail(404, switchedOff(off, d.Model))
 				return
 			}
@@ -773,6 +781,12 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 		}
 		keyWho, keyHeld := keyHolds(r)
 		if named && (isGroup && !groupGiven(r, keyWho, keyHeld, g, ms) || keyHeld && !isGroup && !modelAllowed(keyWho, p, model)) {
+			// a group's limit spent is its image (video) members', which a
+			// chat's FindGroup leaves out (provider.MakesOnly)
+			if isGroup && !groupBarred(keyWho, g) {
+				fail(keyGroupRefusal(w, keyWho, d.Model, ms))
+				return
+			}
 			fail(keyModelRefusal(w, keyWho, d.Model))
 			return
 		}
@@ -785,7 +799,7 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 		tries := []provider.Member{{Provider: p, Model: model}}
 		if isGroup {
 			var paused []provider.Paused
-			if ms, paused = provider.PausedOut(g.Live(), ms, agentOf(r), "", ruleClock()); len(ms) == 0 && len(paused) > 0 {
+			if ms, paused = provider.PausedOut(g.Live(), ms, ruleAgentOf(r), "", ruleClock()); len(ms) == 0 && len(paused) > 0 {
 				fail(503, pausedError(d.Model, paused))
 				return
 			}
@@ -829,6 +843,7 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 		}
 		side := s.beginSide(r, start, call.Model, p.ID, grp)
 		side.masked(noteMasked(r, "image", hits, d.Prompt, side.id(), p.ID, call.Model))
+		noteRulesAlone(r, hits)
 		call.Provider, call.To = p.ID, provider.Chat
 		ctx, cancel := drawWithin(withSide(r.Context(), side), drawTimeout())
 		defer cancel()
@@ -840,9 +855,12 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 			capBack time.Time
 			skipped []string
 		)
+		var heard heardHeaders
 		for i, m := range tries {
 			call.Provider, model = m.Provider.ID, m.Model
-			drew, out, code, capBack, err = s.drawOnAccounts(ctx, memberOn(r, g, m), m.Provider, m.Model, d)
+			heard.put(nil)
+			tryCtx := withReplySink(ctx, m.Provider.ID, heard.put)
+			drew, out, code, capBack, err = s.drawOnAccounts(tryCtx, memberOn(r, g, m), m.Provider, m.Model, d)
 			// a group's next member is asked as a chat's would be: while
 			// this one's vendor fails, is out of quota or doesn't serve the
 			// model; a refusal of the request itself is the request's
@@ -851,6 +869,7 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 			}
 			skipped = append(skipped, m.Provider.ID+"/"+m.Model+": "+err.Error())
 		}
+		heard.into(w.Header())
 		p = drew
 		call.Fallback = strings.Join(skipped, "; ")
 		call.Millis = time.Since(start).Milliseconds()
@@ -890,7 +909,7 @@ func (s *Server) images(edit bool) http.HandlerFunc {
 		data := make([]map[string]any, 0, len(out.Images))
 		for _, im := range out.Images {
 			if im.URL != "" && inline(d.Want) {
-				if b, mt, err := FetchImage(p.Via(r.Context()), vendorClient(p), im.URL); err == nil {
+				if b, mt, err := FetchImage(p.Via(provider.WithModel(r.Context(), p.ID, model)), vendorClient(p), im.URL); err == nil {
 					im = picture{Mime: mt, Data: b}
 				} else if s.debug {
 					log.Printf("images: %s's image at %s is answered by its URL: %v", p.ID, im.URL, err)
@@ -1316,12 +1335,46 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 	if p.Account == nil && p.Key == "" {
 		// no key and no account (a local ollama): nothing to go over
 		tried := sideOf(ctx).try(candidateOf(p, model))
+		heardReply(ctx, p, nil)
 		out, code, err := s.draw(ctx, p, model, d)
 		tried(code, err)
 		return p, out, code, time.Time{}, err
 	}
-	q := p
-	q.Fallback = nil
+	cs, refused, back, msg := s.drawingAccounts(r, p, model, d.Model)
+	if refused != 0 {
+		return p, drawn{}, refused, back, errors.New(msg)
+	}
+	cs = probeOne(cs) // of those resting, only the one back soonest (#1799)
+	var out drawn
+	var code int
+	var err error
+	for i, c := range cs {
+		p = c.p
+		tried := sideOf(ctx).try(c)
+		heardReply(ctx, p, nil)
+		out, code, err = s.draw(ctx, p, model, d)
+		tried(code, err)
+		if err != nil && ctx.Err() == nil {
+			restDrawer(c, code, err.Error())
+		}
+		if err == nil || ctx.Err() != nil || i+1 == len(cs) || !accountRefusedDrawing(code) && !keyLacksModel(code, err) {
+			break
+		}
+	}
+	return p, out, code, time.Time{}, err
+}
+
+// drawingAccounts are the accounts or keys of p (which has some) a request
+// for model that isn't a chat goes over when model is one magpie names
+// itself beside p's chat models (a drawing, a WorkBuddy plan's video), in
+// the order its text requests go over them: an account's own list of
+// models never bars one where it can't name it (listsCantName), an
+// account whose list lacks it is asked last, and those the calling key may
+// not use are left out (#905). With none left it gives the status, when
+// it is back for a cap (else zero), and what the caller is told (asked is
+// the model as the caller named it).
+func (s *Server) drawingAccounts(r *http.Request, p provider.Provider, model, asked string) ([]candidate, int, time.Time, string) {
+	q := p.Alone()
 	cs := s.candidates(q, model, provider.Chat)
 	// an account whose list lacks the image model is put aside for text
 	// when another's list is unknown; for drawing it is asked last
@@ -1348,38 +1401,22 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 	if keyWho, held := accountHolds(r); held {
 		cs = slices.DeleteFunc(cs, func(c candidate) bool { return !accountAllowed(keyWho, c) })
 		if len(cs) == 0 {
-			return p, drawn{}, http.StatusForbidden, time.Time{}, errors.New(keyAccountsError(keyWho, d.Model))
+			return nil, http.StatusForbidden, time.Time{}, keyAccountsError(keyWho, asked)
 		}
 	}
 	if len(cs) == 0 && slices.ContainsFunc(barred, func(c candidate) bool { return c.capped != nil }) {
 		// every account is held at its usage cap
 		msg, back := cappedError(model, barredOf(barred, q, false, provider.Chat, nil), time.Now())
-		return p, drawn{}, http.StatusTooManyRequests, back, errors.New(msg)
+		return nil, http.StatusTooManyRequests, back, msg
 	}
 	if len(cs) == 0 && len(barred) > 0 {
 		// every key or account is set not to serve the model (#474)
-		return p, drawn{}, http.StatusForbidden, time.Time{}, errors.New(barredError(d.Model, barredOf(barred, q, false, provider.Chat, nil)))
+		return nil, http.StatusForbidden, time.Time{}, barredError(asked, barredOf(barred, q, false, provider.Chat, nil))
 	}
 	if len(cs) == 0 {
 		cs = []candidate{{p: p, model: model, rest: p.ID}}
 	}
-	cs = probeOne(cs) // of those resting, only the one back soonest (#1799)
-	var out drawn
-	var code int
-	var err error
-	for i, c := range cs {
-		p = c.p
-		tried := sideOf(ctx).try(c)
-		out, code, err = s.draw(ctx, p, model, d)
-		tried(code, err)
-		if err != nil && ctx.Err() == nil {
-			restDrawer(c, code, err.Error())
-		}
-		if err == nil || ctx.Err() != nil || i+1 == len(cs) || !accountRefusedDrawing(code) && !keyLacksModel(code, err) {
-			break
-		}
-	}
-	return p, out, code, time.Time{}, err
+	return cs, 0, time.Time{}, ""
 }
 
 // restDrawer rests the image model on c's account when the account is out
@@ -1396,7 +1433,7 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 // key, a request refused, a vendor down; nor does any on a provider set
 // never to rest for a limit (LimitRestOff).
 func restDrawer(c candidate, code int, msg string) {
-	if c.p.Account == nil || c.p.LimitRestOff || c.model == "" {
+	if c.p.Account == nil || c.p.LimitRestOff || c.model == "" || c.off {
 		return
 	}
 	now := time.Now()
@@ -1527,11 +1564,13 @@ func (s *Server) drawAsked(ctx context.Context, p provider.Provider, model strin
 
 // pointsAway is whether a vendor turned a drawing away on one API with
 // words that send it to the other: a 400 on chat completions saying "Use
-// /v1/images/generations" (Agnes, #1837), or one on the images API naming
-// chat completions. The model is then asked there, as when the API it was
-// asked on isn't served at all (404, 405).
+// /v1/images/generations" (Agnes, #1837), a relay's 403 whose keys reach
+// the images API alone and says so (#8958), or one on the images API
+// naming chat completions. The model is then asked there, as when the API
+// it was asked on isn't served at all (404, 405). A 403 that names no
+// other API stays the answer.
 func pointsAway(via drawVia, code int, err error) bool {
-	if code != http.StatusBadRequest && code != http.StatusUnprocessableEntity {
+	if code != http.StatusBadRequest && code != http.StatusUnprocessableEntity && code != http.StatusForbidden {
 		return false
 	}
 	if via == viaChat {
@@ -1577,6 +1616,9 @@ func (s *Server) sendWith(ctx context.Context, p provider.Provider, method, url,
 		req.Header.Set("User-Agent", "magpie/"+Version)
 		passOnCaller(ctx, req)
 		passOnUA(req, callerUA(ctx))
+		if err := passOnHold(ctx, req, p); err != nil {
+			return nil, http.StatusForbidden, err
+		}
 	}
 	if sign {
 		if err := p.Sign(ctx, req, provider.Chat, body); err != nil {
@@ -1608,6 +1650,7 @@ func (s *Server) sendWith(ctx context.Context, p provider.Provider, method, url,
 		return nil, 502, err
 	}
 	defer res.Body.Close()
+	heardReply(ctx, p, res)
 	if drawsCodex(p) {
 		// the image window a ChatGPT account's reply tells, a 200's too,
 		// for its card and a refusal's rest (#6412)
@@ -1625,6 +1668,7 @@ func (s *Server) sendWith(ctx context.Context, p provider.Provider, method, url,
 		return nil, 502, err
 	}
 	if res.StatusCode >= 300 {
+		heardWait(ctx, res.Header)
 		hint := ""
 		if drawsCodex(p) && res.StatusCode == http.StatusForbidden {
 			hint = fmt.Sprintf(" — ChatGPT turned %s's images away: its plan or workspace may not draw, or not with this model (Codex CLI draws with %s)", p.Name, codexDrawer)
@@ -1731,7 +1775,7 @@ func (s *Server) drawImages(ctx context.Context, p provider.Provider, model stri
 	if isModelScope(p) {
 		return s.drawModelScope(ctx, p, model, d)
 	}
-	if isArk(p) {
+	if arkMedia(p) {
 		return s.drawArk(ctx, p, model, d)
 	}
 	if dashScopeDraws(p, model) {
@@ -1749,13 +1793,20 @@ func (s *Server) drawImages(ctx context.Context, p provider.Provider, model stri
 	if drawsCodex(p) || drawsGrok(p) {
 		base = strings.TrimRight(p.Base(provider.Responses), "/")
 	}
+	// the images API's own root, where the user gave one apart from chat
+	base = cmp.Or(p.MediaBase(), base)
 	var body []byte
 	var ct, url string
 	m := strings.ToLower(model)
 	size := imagesAPISize(p, model, d)
+	// the body names the model as the vendor knows it (its wire name, or
+	// the id a rename kept); what is chosen above and below reads the
+	// model's own id
+	sent := provider.UpstreamName(p, model)
 	if drawsGrok(p) {
 		// Grok's Imagine API takes an aspect ratio, not a size or a quality
 		req := grokImagesReq(model, d)
+		req["model"] = sent
 		if len(d.Images) > 0 {
 			var imgs []map[string]string
 			for _, pic := range d.Images {
@@ -1768,7 +1819,7 @@ func (s *Server) drawImages(ctx context.Context, p provider.Provider, model stri
 		}
 		body, _ = json.Marshal(req)
 	} else if len(d.Images) == 0 {
-		req := map[string]any{"model": model, "prompt": d.Prompt, "n": d.N}
+		req := map[string]any{"model": sent, "prompt": d.Prompt, "n": d.N}
 		fields := map[string]string{"size": size, "quality": d.Quality, "background": d.Background, "output_format": d.Format}
 		if drawsCopilot(p) {
 			// Copilot CLI sends model, prompt, size and quality
@@ -1787,7 +1838,10 @@ func (s *Server) drawImages(ctx context.Context, p provider.Provider, model stri
 		}
 		// only dall-e gives a URL unless asked; gpt-image turns the field away
 		if strings.Contains(m, "dall-e") || senseNovaDrawer(m) {
-			req["response_format"] = "b64_json"
+			req["response_format"] = imagesFormat(d.Want)
+		}
+		if senseNovaDrawer(m) {
+			senseNovaFields(req, d)
 		}
 		body, _ = json.Marshal(req)
 		ct, url = "application/json", base+"/images/generations"
@@ -1795,9 +1849,10 @@ func (s *Server) drawImages(ctx context.Context, p provider.Provider, model stri
 		// ChatGPT's backend takes an edit only as JSON, each image a data URL;
 		// so does SenseNova's for its U1 models, which answer in a URL unless
 		// asked for base64
-		req := map[string]any{"model": model, "prompt": d.Prompt, "n": d.N}
+		req := map[string]any{"model": sent, "prompt": d.Prompt, "n": d.N}
 		if senseNovaDrawer(m) {
-			req["response_format"] = "b64_json"
+			req["response_format"] = imagesFormat(d.Want)
+			senseNovaFields(req, d)
 		}
 		for k, v := range map[string]string{"size": size, "quality": d.Quality, "background": d.Background, "output_format": d.Format} {
 			if v != "" {
@@ -1820,13 +1875,13 @@ func (s *Server) drawImages(ctx context.Context, p provider.Provider, model stri
 	} else {
 		var buf bytes.Buffer
 		mw := multipart.NewWriter(&buf)
-		for k, v := range map[string]string{"model": model, "prompt": d.Prompt, "n": strconv.Itoa(d.N), "size": size, "quality": d.Quality, "complexity": d.Complexity, "background": d.Background, "output_format": d.Format} {
+		for k, v := range map[string]string{"model": sent, "prompt": d.Prompt, "n": strconv.Itoa(d.N), "size": size, "quality": d.Quality, "complexity": d.Complexity, "background": d.Background, "output_format": d.Format} {
 			if v != "" {
 				mw.WriteField(k, v)
 			}
 		}
 		if strings.Contains(m, "dall-e") {
-			mw.WriteField("response_format", "b64_json")
+			mw.WriteField("response_format", imagesFormat(d.Want))
 		}
 		if p.IsRemoteMagpie() && d.Tier != "" {
 			mw.WriteField("resolution", d.Tier)
@@ -1879,6 +1934,38 @@ func senseNovaDrawer(model string) bool {
 	return strings.Contains(strings.ToLower(model), "sensenova-u1")
 }
 
+// senseNovaOwn are the fields of SenseNova's images API that OpenAI's
+// hasn't, which a caller can only send beside OpenAI's: watermark (a
+// bool, false for none) and prompt_extend (a bool, true by default), as
+// SenseTime's U1.5 Lite Token Plan page documents them (justforlxz on
+// X: the watermark switch did nothing).
+var senseNovaOwn = []string{"watermark", "prompt_extend"}
+
+// senseNovaFields puts the caller's own SenseNova fields in req, as they
+// came: a form's "false" as the bool SenseNova takes. One the caller
+// didn't send is left to SenseNova's default.
+func senseNovaFields(req map[string]any, d drawing) {
+	for _, k := range senseNovaOwn {
+		if v, ok := d.Extra[k]; ok {
+			if d.Form {
+				v = formValue(k, v, nil)
+			}
+			req[k] = v
+		}
+	}
+}
+
+// imagesFormat is the response_format asked of an images API that answers
+// in a link unless asked otherwise (dall-e, SenseNova's U1): url when the
+// caller asked for url, which is then answered by that link, else
+// b64_json.
+func imagesFormat(want string) string {
+	if strings.EqualFold(want, "url") {
+		return "url"
+	}
+	return "b64_json"
+}
+
 // drawOpenRouterImages asks OpenRouter's dedicated Images API, which accepts
 // reference images as input_references rather than OpenAI's edits multipart.
 func (s *Server) drawOpenRouterImages(ctx context.Context, p provider.Provider, model string, d drawing) (drawn, int, error) {
@@ -1889,6 +1976,7 @@ func (s *Server) drawOpenRouterImages(ctx context.Context, p provider.Provider, 
 		return drawn{}, http.StatusBadRequest, errors.New("OpenRouter's images API does not support a markup layer")
 	}
 	body, _ := json.Marshal(openRouterImagesReq(model, d))
+	body = rewriteModel(body, provider.UpstreamName(p, model))
 	url := strings.TrimRight(p.Base(provider.Chat), "/") + "/images"
 	b, code, err := s.send(ctx, p, url, "application/json", body, true)
 	if err != nil {
@@ -2149,14 +2237,14 @@ func (s *Server) drawChat(ctx context.Context, p provider.Provider, model string
 	for _, pic := range d.Images {
 		content = append(content, map[string]any{"type": "image_url", "image_url": map[string]string{"url": pic.dataURL()}})
 	}
-	req := map[string]any{"model": model, "stream": false, "modalities": []string{"image", "text"},
+	req := map[string]any{"model": provider.UpstreamName(p, model), "stream": false, "modalities": []string{"image", "text"},
 		"messages": []map[string]any{{"role": "user", "content": content}}}
 	if c := chatImageConfig(model, d); c != nil {
 		req["image_config"] = c
 	}
 	body, _ := json.Marshal(req)
 	url := strings.TrimRight(p.Base(provider.Chat), "/") + "/chat/completions"
-	return s.eachDrawing(d.N, func() (drawn, int, error) {
+	return s.eachDrawing(ctx, d.N, func(ctx context.Context) (drawn, int, error) {
 		b, code, err := s.send(ctx, p, url, "application/json", p.Prepare(body), true)
 		if err != nil {
 			return drawn{}, code, err
@@ -2254,15 +2342,17 @@ func (s *Server) drawGemini(ctx context.Context, p provider.Provider, model stri
 	}
 	body, _ := json.Marshal(map[string]any{"contents": []map[string]any{{"role": "user", "parts": parts}}, "generationConfig": cfg})
 	base := strings.TrimSuffix(strings.TrimRight(p.Base(provider.Chat), "/"), "/openai")
-	url := base + "/models/" + provider.GeminiModelPath(model) + ":generateContent"
+	sent := provider.UpstreamName(p, model)
+	url := base + "/models/" + provider.GeminiModelPath(sent) + ":generateContent"
 	sign := false // AI Studio's key, in x-goog-api-key
-	if bare, ok := vertexGeminiDrawer(p, model); ok {
+	if _, ok := vertexGeminiDrawer(p, model); ok {
 		// Vertex AI's project (or express mode's global endpoint), signed
 		// as its chat is: a Google token, or the express key in
 		// x-goog-api-key (#7263)
+		bare := strings.TrimPrefix(strings.TrimPrefix(sent, "google/"), "models/")
 		url, sign = p.Base(provider.Gemini)+provider.VertexWholePath(bare), true
 	}
-	return s.eachDrawing(d.N, func() (drawn, int, error) {
+	return s.eachDrawing(ctx, d.N, func(ctx context.Context) (drawn, int, error) {
 		b, code, err := s.send(ctx, p, url, "application/json", body, sign)
 		if err != nil {
 			return drawn{}, code, err
@@ -2340,7 +2430,7 @@ func (s *Server) drawCodeAssist(ctx context.Context, p provider.Provider, model 
 		b, _ := json.Marshal(c)
 		req.ImageConfig = b
 	}
-	return s.eachDrawing(d.N, func() (drawn, int, error) {
+	return s.eachDrawing(ctx, d.N, func(ctx context.Context) (drawn, int, error) {
 		// one each: the drawings are asked for at once
 		ask := s.askTranslated(p, provider.CodeAssist, model, http.Header{}, http.Header{})
 		events, code, msg := ask(ctx, req)
@@ -2364,7 +2454,7 @@ func (s *Server) drawCodeAssist(ctx context.Context, p provider.Provider, model 
 				out.Input += ev.Usage.Input + ev.Usage.CacheRead
 				out.Output += ev.Usage.Output
 			case KError:
-				failed = p.Name + ": " + ev.Text
+				failed = nameOnce(p, ev.Text)
 			}
 		}
 		out.Text = strings.TrimSpace(out.Text)
@@ -2377,27 +2467,40 @@ func (s *Server) drawCodeAssist(ctx context.Context, p provider.Provider, model 
 
 // eachDrawing asks once for each of n images, at once, for a vendor that
 // draws one image an answer; what they drew and cost is summed.
-func (s *Server) eachDrawing(n int, ask func() (drawn, int, error)) (drawn, int, error) {
+func (s *Server) eachDrawing(ctx context.Context, n int, ask func(context.Context) (drawn, int, error)) (drawn, int, error) {
 	type result struct {
-		out  drawn
-		code int
-		err  error
+		out     drawn
+		code    int
+		err     error
+		headers http.Header
 	}
+	sink, hasSink := ctx.Value(replySinkKey{}).(replySink)
 	results := make([]result, n)
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			o, c, e := ask()
-			results[i] = result{o, c, e}
+			branch := ctx
+			var heard heardHeaders
+			if hasSink {
+				branch = withReplySink(ctx, sink.id, heard.put)
+			}
+			o, c, e := ask(branch)
+			headers := http.Header{}
+			heard.into(headers)
+			results[i] = result{o, c, e, headers}
 		}()
 	}
 	wg.Wait()
 	var out drawn
 	code := 200
 	var firstErr error
+	var headers, errorHeaders http.Header
 	for _, r := range results {
+		if headers == nil || len(out.Images) == 0 && len(r.out.Images) > 0 {
+			headers = r.headers
+		}
 		out.Input += r.out.Input
 		out.Output += r.out.Output
 		out.Images = append(out.Images, r.out.Images...)
@@ -2406,11 +2509,18 @@ func (s *Server) eachDrawing(n int, ask func() (drawn, int, error)) (drawn, int,
 		}
 		if r.err != nil && firstErr == nil {
 			firstErr, code = r.err, r.code
+			errorHeaders = r.headers
 		}
 	}
 	// some images drawn is an answer; none, the first failure
 	if len(out.Images) == 0 && firstErr != nil {
+		if hasSink {
+			sink.put(errorHeaders)
+		}
 		return out, code, firstErr
+	}
+	if hasSink {
+		sink.put(headers)
 	}
 	return out, 200, nil
 }

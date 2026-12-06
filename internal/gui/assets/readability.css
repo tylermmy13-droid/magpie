@@ -1,0 +1,48 @@
+/* Use installed fonts when available; the fork does not bundle them. */
+:root {
+  --font: "Anthropic Sans Web Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", system-ui, sans-serif;
+  --code: "Anthropic Mono Variable", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --bg: #f5f5f7;
+  --muted: #6d6d76;
+  --faint: #898991;
+}
+body {
+  font-size: 13.5px;
+  line-height: 1.5;
+  letter-spacing: .001em;
+}
+body.panel { font-size: 13px; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --bg: #1c1c20; --muted: #a0a0aa; --faint: #797983; }
+}
+:root[data-theme="dark"] { --bg: #1c1c20; --muted: #a0a0aa; --faint: #797983; }
+
+/* Navigation reads as destinations; only the current one carries a shape. */
+body.side-nav .nav-gl { padding: 18px 10px 5px; font-size: 11px; color: var(--muted); }
+body.side-nav :is(#nav button[data-view], #prefs) { height: 34px; padding: 0 10px; font-size: 13px; }
+body.side-nav .nav-ic { width: 17px; height: 17px; }
+body.side-nav #side #nav.hl-on button[data-view].on { color: var(--fg); }
+body.side-nav #side #nav .nav-top-hl { height: 34px; }
+body.side-nav .nav-sub { margin-top: 4px; }
+body.side-nav .nav-sub > button { height: 29px; font-size: 12.5px; }
+.side-gw { height: 30px; color: var(--muted); }
+
+/* A bounded reading column and a short explanation of the main task. */
+body.window :is(#view-agents, #view-sessions, #view-providers, #view-routing, #view-gateway, #view-usage, #view-masking, #view-library, #view-plugins, #view-settings) {
+  padding-top: 0;
+}
+.ag-lead { max-width: 76ch; margin: 1px 2px 18px; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
+.ag-lead b { font-weight: 600; }
+
+.ag-section { margin: 0 2px 9px; }
+.ag-section h2 { margin: 0; font-size: 13px; font-weight: 600; }
+body.window #agents > .row.agent > .who > .name { font-size: 14px; font-weight: 600; }
+body.window #agents > .row.agent > .who > .ag-st { font-size: 12px; }
+body.window #agents > .row.agent .ag-start .v { font-family: var(--code-font, var(--code)); }
+
+/* The rest of the pages keep their layout and gain readable secondary text. */
+.row .sub, .row .ag-ver, .row .ag-missing, .row-head .note { color: var(--muted); }
+body.window .list { border-radius: 10px; }
+.profiles { margin-top: 10px; padding: 16px 2px 4px; border-top: 1px solid var(--line); }
+.profiles .label { font-size: 13px; font-weight: 600; }
+.profiles .chips .hint { color: var(--muted); line-height: 1.5; }

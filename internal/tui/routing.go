@@ -68,7 +68,7 @@ func (m model) listedMembers(g provider.Group) ([]string, int) {
 	return on, len(g.Members) - len(on)
 }
 
-var routings = []string{"", provider.Ordered, provider.Rotate, provider.LeastUsed, provider.Pace, provider.Weighted, provider.FreeFirst, provider.Fastest, provider.Cheapest, provider.Drain, provider.FreeExpiring, provider.SmallFirst, provider.Manual}
+var routings = []string{"", provider.Ordered, provider.Rotate, provider.LeastUsed, provider.Pace, provider.Weighted, provider.FreeFirst, provider.Fastest, provider.Cheapest, provider.Drain, provider.PaceDrain, provider.FreeExpiring, provider.FreeCheapest, provider.SmallFirst, provider.Manual}
 
 func routingName(v string) string {
 	switch v {
@@ -90,8 +90,12 @@ func routingName(v string) string {
 		return tr("cheapest first")
 	case provider.Drain:
 		return tr("until used up")
+	case provider.PaceDrain:
+		return tr("before expiry, one by one")
 	case provider.FreeExpiring:
 		return tr("free, soonest to expire")
+	case provider.FreeCheapest:
+		return tr("free, then cheapest")
 	case provider.SmallFirst:
 		return tr("small context first")
 	case provider.Manual:
@@ -256,8 +260,9 @@ func memberOptions(skip []string, self string) []agent.Option {
 		}
 	}
 	if self == "" || decides {
-		// those of a provider's picks, as the Routing view's picker offers
-		for _, e := range provider.OfferedDeciders(nil) {
+		// those of a provider's picks and those named already, as the
+		// Routing view's picker offers (provider.PickerDeciders)
+		for _, e := range provider.PickerDeciders() {
 			if !slices.Contains(skip, e.ID) {
 				out = append(out, agent.Option{Value: e.ID, Note: e.Name + " · " + tr("decision model")})
 			}
@@ -328,7 +333,7 @@ func (m *model) openClassifier(g provider.Group) {
 		relist: list,
 		empty:  tr("magpie has no models yet · add a provider first"),
 		onPick: func(id string) tea.Cmd {
-			return saveGroup(g.ID, func(g *provider.Group) error { g.Classifier = id; return nil }, trf("%s classifies with %s", g.Name, id))
+			return saveGroup(g.ID, func(g *provider.Group) error { g.SetClassifiers(append([]string{id}, g.ClassifierMore...)); return nil }, trf("%s classifies with %s", g.Name, id))
 		},
 	}
 	m.pk.refilter()
@@ -374,7 +379,7 @@ func putRule(g *provider.Group, i int, line string) error {
 	}
 	r.InZoneHere()
 	if classifier != "" {
-		g.Classifier = classifier
+		g.SetClassifiers(strings.Split(classifier, ","))
 	}
 	if i >= 0 && i < len(g.Rules) {
 		g.Rules = slices.Delete(g.Rules, i, i+1)
@@ -756,7 +761,7 @@ func (m model) viewGroup() string {
 		b.WriteString(pad + marker + sFaint.Render(fmt.Sprintf("%d  ", i+1)) + sMuted.Render(strings.Join(r.Conditions(), " · ")+arrow) + use + "\n")
 	}
 	if slices.ContainsFunc(g.Rules, func(r provider.Rule) bool { return r.Intent != "" }) {
-		b.WriteString("\n" + pad + "  " + sFaint.Render(tr("classifier")+" ") + sText.Render(dash(g.Classifier)) + sFaint.Render(" · "+tr("tells which intent a message is")) + "\n")
+		b.WriteString("\n" + pad + "  " + sFaint.Render(tr("classifier")+" ") + sText.Render(dash(strings.Join(g.Classifiers(), ", "))) + sFaint.Render(" · "+tr("tells which intent a message is")) + "\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

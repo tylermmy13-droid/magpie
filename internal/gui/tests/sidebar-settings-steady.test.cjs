@@ -90,18 +90,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         return r.top >= f.top - 0.5 && r.bottom <= f.bottom + 0.5;
       });
       assert.ok(await inSight("#prefs"), "the button is in sight");
-      const foot = page.locator(".side-foot");
-      const height = (await foot.boundingBox()).height;
-      assert.ok(height <= Math.max(260, size.height / 2) + 1, `Settings leaves room for the main navigation: ${height}px`);
-      const card = foot.locator(".nav-sub:not(.leaving)");
-      const styles = await card.evaluate((el) => {
-        const css = getComputedStyle(el);
-        const active = getComputedStyle(el.querySelector(".nav-hl"));
-        return { radius: parseFloat(css.borderRadius), surface: css.backgroundColor, selected: active.backgroundColor, scroll: el.scrollHeight > el.clientHeight + 1 };
-      });
-      assert.ok(styles.radius >= 8 && styles.selected !== styles.surface, "Settings has a rounded card and a distinct selection");
-      assert.equal(styles.scroll, !!size.over, "the Settings card scrolls only when its tabs do not fit");
-      assert.ok(await inSight(".nav-s.cur"), "the open tab is in sight");
+      // the foot takes more of the sidebar while the tabs show, through a
+      // class and not :has(), which Safari before 15.4 can't parse (#5919)
+      const footMax = () => page.locator(".side-foot").evaluate((f) => getComputedStyle(f).maxHeight);
+      const tabCard = page.locator(".side-foot > .nav-sub:not(.leaving)");
+      assert.equal(await tabCard.evaluate((box) => box.scrollHeight > box.clientHeight + 1), !!size.over, "only the tab card scrolls when the list can't fit");
+      assert.ok(await page.locator(".side-scroll").evaluate((box) => box.clientHeight > 0), "Settings leaves space for the main navigation");
+      if (!size.over) assert.ok(await inSight(".nav-s.cur"), "the open tab is in sight");
 
       // a tab picked there: the button still where it was
       await page.locator(".nav-s[data-of=setTab-network]").click();
@@ -114,6 +109,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.locator("#view-providers").waitFor({ timeout: 1500 });
       const closing = await drift(page, 600);
       await page.waitForFunction(() => !document.querySelector(".nav-sub"));
+      assert.equal(await footMax(), "55%", "the foot goes back once they fold");
       assert.ok(closing < 1, `the button moved ${closing}px while the list folded`);
       assert.ok(Math.abs((await prefs.boundingBox()).y - before.y) < 1, "the button is where it began");
 

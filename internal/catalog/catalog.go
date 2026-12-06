@@ -62,6 +62,10 @@ type Model struct {
 	Images bool `json:",omitempty"`
 	// ImageInput is the source's explicit answer; nil means it did not say.
 	ImageInput *bool `json:",omitempty"`
+	// ImageCountBudget is the least number of images one request may carry,
+	// from the user's provider limits: a model's own provider limit, or the
+	// least known limit among a group's current members. 0 is not known.
+	ImageCountBudget int `json:"-"`
 	// InputModalities and OutputModalities are what the model takes and
 	// gives (text, image, audio, video, pdf) as its source listed them;
 	// nil is not said. Images (and the user's override of it) still
@@ -95,11 +99,28 @@ type Model struct {
 	// magpie names as serving it (magpie_by): its own provider's name, or,
 	// for a model it has from a magpie further on, the one there, the
 	// first in the chain. Its Remote magpie's upstream names (Provider's
-	// UpstreamProviders) say it after the model (lcc580 on X).
+	// UpstreamProviders) say it after the model (lcc580 on X). ByGroup
+	// for one of its routing groups (RoutingGroup).
 	By string `json:",omitempty"`
+	// Local, on a model of another magpie's list, is the logo of the
+	// server on a computer of that magpie's user that runs it there, as
+	// its list said (magpie_local): Ollama's, LM Studio's. "" for a
+	// vendor's or a relay's model, and from a magpie before the field.
+	// Its models are drawn as a group of their own, as the user's own
+	// Ollama's are (maohy915 on X: 远程magpie中Ollama的还没有单独列出).
+	Local string `json:",omitempty"`
 	// Via, on a model of another magpie's list, is the magpies it passes
 	// through to its vendor, that one last (magpie_via.go)
 	Via []string `json:",omitempty"`
+	// Cards, on a routing group of another magpie's list, are the
+	// provider paths there of the group's members (magpie_cards): the ids
+	// that magpie's quota cards of them go by ("codex", "office/codex"),
+	// so a Remote magpie ticked for the group alone still shows the
+	// quotas behind it (huige545 on X). CardsTold says that magpie told
+	// them, none found included; a magpie before the field tells nothing,
+	// and the group's providers are unknown there.
+	Cards     []string `json:",omitempty"`
+	CardsTold bool     `json:",omitempty"`
 	// Apart, in a list magpie hands Codex, is what tells the model from
 	// another entry Codex's picker would call the same (two providers
 	// named Codex each serving GPT-6.1-Sol, nb5p on Discord): its
@@ -130,6 +151,11 @@ type Model struct {
 	// (gateway Request.Tier): Codex offers it the tiers of its own entry
 	// for the same model, Fast on another GPT model.
 	OwnTier bool `json:",omitempty"`
+	// FastOffered is set on a model the user said serves Fast though its
+	// vendor's list offers no tier (provider.FastOffered, #8107): Codex is
+	// offered Fast on the entry the vendor lists it under too. Not kept
+	// with a list: it is the user's, worked out each time.
+	FastOffered bool `json:"-"`
 	// CodexFast is set on a GPT model a ChatGPT account serves itself, not
 	// through a routing group: one Codex's /fast (service_tier "priority")
 	// is asked of, which OpenCode is offered as fast variants (#2379).
@@ -147,6 +173,11 @@ type Model struct {
 	// with (a Remote magpie's Grok Imagine Video): kept with the list for
 	// its videos API, never offered as a model to talk to or draw with.
 	Films bool `json:",omitempty"`
+	// PickedOnly is set on another magpie's image or video model that its
+	// Automatic never picks, as it said (magpie_picked_only): a WorkBuddy
+	// plan's, each of whose images costs the plan's credits. It draws or
+	// films here only when picked or named, as it does there.
+	PickedOnly bool `json:",omitempty"`
 	// Serves is set on a vendor-listed model made for an API other than
 	// chat, images or video (ServesEmbedding, ServesRerank, ServesSpeech,
 	// ServesTranscription): kept with the list for that API's routes and
@@ -157,7 +188,8 @@ type Model struct {
 	// including models whose ids don't name Jev.
 	Decides bool `json:",omitempty"`
 	// Free is set on a model a subscription serves at no cost to its
-	// allowance: WorkBuddy's "credits": "x0.00".
+	// allowance: WorkBuddy's "credits": "x0.00", OpenCode Go's
+	// "monthly_usage": null.
 	Free bool `json:",omitempty"`
 	// Rate is what a request costs of a subscription's credits, as a
 	// multiple, when its vendor lists it: Qoder's price_factor (0.5),
@@ -166,6 +198,9 @@ type Model struct {
 	// RateWas is the rate before a discount running now, when the vendor
 	// says it: Qoder's Qwen3.8-Flash at 0× with 0.1× struck through.
 	RateWas float64 `json:",omitempty"`
+	// Tag is a plugin's own few words on the model (plugin.Model's Tag),
+	// shown beside it as written; "" is none.
+	Tag string `json:",omitempty"`
 	// Reasoning is set on a model that thinks, whether or not it takes
 	// levels: mimo-v2.6-flash thinks with a switch alone (#402).
 	Reasoning bool `json:",omitempty"`
@@ -173,6 +208,19 @@ type Model struct {
 	// with no way to turn it off: Kimi Code's supports_thinking_type
 	// "only" (reasoning.type). Kimi Code is told always_thinking for it.
 	AlwaysThinks bool `json:",omitempty"`
+	// AsksAdaptively is set on a routing group dsh asks on Messages whose
+	// every member is asked adaptively there (gateway.AsksAdaptively,
+	// which a group's own id doesn't answer): dsh gives it pi-ai's
+	// forceAdaptiveThinking, as it does such a member alone, so its xhigh
+	// and max aren't clamped to a high budget (#6778).
+	AsksAdaptively bool `json:",omitempty"`
+	// Heading and HeadingKey, in dsh's list with Provider before model
+	// names (provider.SuffixFirst), are the provider its picker heads the
+	// model with, and that provider's id: dsh draws a heading per route,
+	// so magpie writes a route per provider (Kanade_01022 on X). "Routing
+	// groups" and "" for a routing group; both empty in every other list.
+	Heading    string `json:"-"`
+	HeadingKey string `json:"-"`
 	// DynamicTools is set on a model its vendor's list says loads tools
 	// mid-conversation: Kimi Code's supports_dynamic_tools
 	// (tools.dynamic_load). Kimi Code is told dynamically_loaded_tools.
@@ -439,6 +487,10 @@ type mdModel struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	ReleaseDate string `json:"release_date"`
+	// Status is models.dev's word on the model at this provider: "alpha",
+	// "beta", or "deprecated" for one the vendor has stopped serving
+	// (Deprecated)
+	Status string `json:"status"`
 	// Family is the line models.dev puts the model in (gpt-sol, mimo):
 	// the levels a new one it lists without any most likely takes
 	Family      string `json:"family"`
@@ -620,6 +672,9 @@ var (
 	// names are the models' names, by bare id, as most of the providers
 	// serving them give it
 	names map[string]string
+	// dates are the models' release dates (YYYY-MM-DD), by bare id, as
+	// most of the providers serving them give it (ReleasedOf)
+	dates map[string]string
 	// listed are the bare ids of every model models.dev lists, whatever it
 	// says of them: an id listed is never taken for another (renamed)
 	listed map[string]bool
@@ -689,10 +744,14 @@ func loadGen() (map[string]mdProvider, int) {
 				}
 				var m map[string]mdProvider
 				if json.Unmarshal(b, &m) == nil && len(m) > 0 {
+					// and the embedding models v1 leaves out, which
+					// models.dev's v2 lists and prices (embeddings.go)
+					addEmbeddings(m, readEmbeddings())
 					shareCatalog(m)
 					mdev = m
 					votes, reasons := map[string]int{}, map[string]int{}
 					named := map[string]map[string]int{}
+					dated := map[string]map[string]int{}
 					sizes, outs := map[string]map[int]int{}, map[string]map[int]int{}
 					whole := map[string]map[int]map[int]int{}
 					levels := map[string]map[string]int{}
@@ -718,6 +777,12 @@ func loadGen() (map[string]mdProvider, int) {
 								named[who] = map[string]int{}
 							}
 							named[who][x.Name]++
+						}
+						if x.ReleaseDate != "" {
+							if dated[who] == nil {
+								dated[who] = map[string]int{}
+							}
+							dated[who][x.ReleaseDate]++
 						}
 						// This vote answers what the catalog lists for the
 						// model across providers. A verified provider's toggle
@@ -862,6 +927,10 @@ func loadGen() (map[string]mdProvider, int) {
 					for id, by := range named {
 						names[id] = mostNamed(by)
 					}
+					dates = map[string]string{}
+					for id, by := range dated {
+						dates[id] = mostDated(by)
+					}
 					thinks = map[string]bool{}
 					for id, v := range reasons {
 						if v > 0 {
@@ -894,7 +963,7 @@ func Reset() {
 	gen++
 	resets.Add(1)
 	mdev, images, inputs, windows, outputs, efforts, thinks, names, listed, canonical, labs, normal = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
-	wholes = nil
+	wholes, dates = nil, nil
 	loadMu.Unlock()
 	if Forget != nil {
 		Forget()
@@ -966,7 +1035,9 @@ func syncLock(ctx context.Context, onlyIfMissing bool) error {
 	// the lab catalog beside it is best effort: without it the provider
 	// catalog answers alone, and one kept before is kept
 	labsChanged, _ := syncLabs(ctx)
-	if changed || labsChanged {
+	// and v2's embedding models likewise (embeddings.go)
+	embeddingsChanged, _ := syncEmbeddings(ctx)
+	if changed || labsChanged || embeddingsChanged {
 		Reset()
 		Touched() // names, reasoning levels and context windows may be others
 	}
@@ -974,14 +1045,25 @@ func syncLock(ctx context.Context, onlyIfMissing bool) error {
 }
 
 // Stale reports whether no catalog exists or the cache is older than a day
-// (fresh.go), or magpie's has no lab catalog beside it yet (labs.go).
+// (fresh.go), or magpie's has no lab catalog or v2 embedding models
+// beside it yet (labs.go, embeddings.go).
 func Stale() bool {
 	src := Source()
-	if src == "" || labsMissing() {
+	if src == "" || labsMissing() || embeddingsMissing() {
 		return true
 	}
 	st, err := os.Stat(src)
 	return err != nil || time.Since(st.ModTime()) > staleAfter
+}
+
+// Deprecated says models.dev marks the model deprecated at the provider:
+// OpenCode Go's hungerg-free, which Go answers 410 "Model hungerg-free has
+// been deprecated. Use step-5 instead." (plugins#1818). OpenCode's own
+// client leaves such a model out of its lists (models-dev.ts, status !==
+// "deprecated").
+func Deprecated(providerID, modelID string) bool {
+	m, ok := load()[providerID].Models[modelID]
+	return ok && m.Status == "deprecated"
 }
 
 // PriceOf is the list price of a models.dev provider's model, if known.
@@ -1166,6 +1248,11 @@ func pricedBy(all map[string]mdProvider, at int, providers []string, id string) 
 	// and a relay's rename of a model none of them lists as given
 	// (claude-deepseek-v4.1-flash[1M] is deepseek-v4.1-flash, #1383)
 	if r, _, ok := renamed(b); ok {
+		return PricedBy(providers, r)
+	}
+	// A dotted version can be known only after the window mark comes off,
+	// too. A listed window variant still stands as its own model.
+	if r, _ := unmarked(b); r != b && !knownModel(b) {
 		return PricedBy(providers, r)
 	}
 	return Price{}, false
@@ -1659,6 +1746,17 @@ func Lists(id string) bool {
 func SeesImages(id string) bool {
 	load()
 	v, _ := lookup(id, images)
+	return v
+}
+
+// ReleasedOf is the day models.dev says a model of this id came out
+// (YYYY-MM-DD), as most of the providers it lists serving it give it,
+// found as SeesImages finds it: a relay's or a plugin's model that its
+// own list gives no date is dated as models.dev dates it. "" when it
+// doesn't know the model or gives no date.
+func ReleasedOf(id string) string {
+	load()
+	v, _ := lookup(id, dates)
 	return v
 }
 
@@ -2369,6 +2467,18 @@ func mostNamed(by map[string]int) string {
 	return best
 }
 
+// mostDated is the release date most providers give; a tie goes to the
+// earlier, the day the first of them served it.
+func mostDated(by map[string]int) string {
+	best, n := "", 0
+	for d, c := range by {
+		if c > n || c == n && d < best {
+			best, n = d, c
+		}
+	}
+	return best
+}
+
 // mostGiven is the size most providers give; a tie goes to the smaller,
 // which a prompt fits either way.
 func mostGiven(by map[int]int) int {
@@ -2508,10 +2618,14 @@ func DrawsID(id string) bool {
 // in chat with pictures: gpt-image, dall-e, imagen, flux, seedream… — not
 // gemini-*-image or gpt-5-image, which chat. iFlytek Loomy's Hy-Image
 // generators (Hy-Image-3.5-preview) draw on its images API too (#4913).
+// Z-Image draws on DashScope's native image API, not chat (#7834).
 func ImagesAPI(id string) bool {
 	id = strings.ToLower(id)
 	if FilmsID(id) || namesVideo(id) {
 		return false
+	}
+	if m := bareID(id); m == "z-image" || strings.HasPrefix(m, "z-image-") {
+		return true
 	}
 	for _, w := range []string{"gpt-image", "chatgpt-image", "dall-e", "imagen", "imagine", "qwen-image", "wanx", "wan2", "seedream", "cogview", "flux", "stable-diffusion", "sdxl", "kolors", "hidream", "sensenova-u1", "hy-image", "h3-image"} {
 		if strings.Contains(id, w) {

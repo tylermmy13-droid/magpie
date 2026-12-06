@@ -116,9 +116,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       });
       assert(fit.every((f) => f.inside), JSON.stringify(fit));
       // Open again sits to the right of Copy, no Close (the proxy the
-      // sign-in goes through, #1663, is below)
+      // sign-in goes through, #1663, and its Test are below)
       assert.deepEqual(await box.locator(".signlink button.link").allTextContents(), [w.again]);
-      assert.deepEqual(await box.locator(".acts button:not(.via)").allTextContents(), []);
+      assert.deepEqual(await box.locator(".acts button:not(.via):not(.proxy-test)").allTextContents(), []);
       assert.equal(await box.getByRole("button", { name: w.close, exact: true }).count(), 0, "no Close beside Cancel");
       const cancel = box.locator(":scope > button", { hasText: w.cancel });
       assert.equal(await cancel.count(), 1);
@@ -146,7 +146,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       // the editor's Cancel puts a waiting sign-in away: opened again, the
       // editor has Add another, not the box
       await begin();
-      await page.locator(".editor .bar button", { hasText: new RegExp("^" + w.cancel + "$") }).last().click();
+      await page.locator(".editor .bar .ed-cancel").click();
       await page.locator(".editor .accts").waitFor({ state: "detached" });
       for (let i = 0; i < 40 && ctl.canceled.length < 3; i++) await page.waitForTimeout(25);
       assert.deepEqual(ctl.canceled, ["q1", "q2", "q3"]);
@@ -167,7 +167,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const missing = await page.evaluate(() => ["Stop waiting for this sign-in"].filter((k) => !I18N.zh[k]));
       assert.deepEqual(missing, []);
       // a Windows window tints its title bar to the page (6927bedfc), which changes nothing; so does the "in use" ping a click sends (10c4dc109)
-      assert.deepEqual(ctl.other.filter((o) => o.startsWith("POST") && !o.includes("/api/open") && !o.includes("/api/window/titlebar") && !o.includes("/api/update/using")), [], "nothing else was changed");
+      assert.deepEqual(ctl.other.filter((o) => o.startsWith("POST") && !o.includes("/api/open") && !o.includes("/api/window/titlebar") && !o.includes("/api/update/using") && !o.includes("/api/page-away")), [], "nothing else was changed");
       assert.deepEqual(errors, []);
     });
   }

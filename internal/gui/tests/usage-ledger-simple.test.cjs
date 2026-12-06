@@ -64,7 +64,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(await page.locator(".led tbody tr").first().locator("td").evaluateAll((tds) => tds.filter((x) => x.offsetParent).length), s.simple.length);
       assert.equal(await page.locator('#ledView button[aria-pressed="true"]').textContent(), s.pills[0]);
 
-      await page.locator("#ledView button").nth(1).click();
+      const detailed = page.locator("#ledView button").nth(1);
+      await detailed.press("Enter");
+      assert.equal(await detailed.evaluate((button) => button === document.activeElement), true, "the keyboard retains focus on the selected view");
       // Detailed: the columns Simple leaves out are back (as many of the seventeen as the window fits)
       const all = (await shown()).length;
       assert(all >= 13, `Detailed shows ${all} columns`);

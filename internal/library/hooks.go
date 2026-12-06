@@ -13,7 +13,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/pelletier/go-toml/v2"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/jsonc"
 	"github.com/yetone/magpie/internal/agent"
@@ -31,6 +30,7 @@ import (
 //	Gemini CLI   ~/.gemini/settings.json     the same shape, timeout in ms
 //	Cursor       ~/.cursor/hooks.json        hooks.<event>: [{command, timeout, matcher}], version 1
 //	DeepSeek Harness  $DSH_HOME/magpie-hooks.json  the Claude Code shape, run by the plugin dsh-hooks-claude-code (dsh_hooks.go)
+//	ZCode        ~/.zcode/cli/config.json    hooks.events.<Event>: the Claude Code shape, hooks.enabled turned on
 //
 // A portable event ("turn-end") is the same moment in each agent, under
 // each one's own name; an agent's own event ("codex:PermissionRequest")
@@ -111,6 +111,14 @@ var startSpecs = map[string]*startSpec{
 	// the Grok CLI (docs/user-guide/10-hooks.md): the start source is "new"
 	// for a fresh session, /new and /clear included, or "load" for one
 	// resumed; Claude Code's own words never match there
+	// Antigravity (its "Lifecycle Hooks" doc): SessionStart runs "once when
+	// a new conversation session starts", a start of its own kind only
+	"agy": {sources: []string{"startup"}},
+	// ZCode 4.1.2 (zcode.cjs): runSessionStartHooks' source is startup,
+	// resume, fork (a session resumed whose last prompt was its fork) or
+	// compact, and a matcher of names and | is matched name by name; it has
+	// no /clear start
+	"zcode":    {sources: []string{"startup", "resume", "compact", "fork"}},
 	"grok":     {sources: []string{"startup", "resume", "clear"}, groups: grokStarts},
 	"grok-app": {sources: []string{"startup", "resume", "clear"}, groups: grokStarts},
 }
@@ -202,10 +210,68 @@ type hookSpec struct {
 	flat   bool              // Cursor: an entry is the command itself, not a group of them
 	ms     bool              // Gemini: timeouts in milliseconds
 	toml   bool              // Grok: hooks are [[hooks.<Event>]] tables in config.toml, not JSON
+	// root is the object the events' lists are in: "hooks" for most
+	// agents; "magpie" in Antigravity's hooks.json, whose top-level keys
+	// are named hooks, so magpie's are one named hook of its own there
+	// and the user's are never written in (agyHookSpec).
+	root string
+	// lists is the object the events' lists are in when it isn't the root
+	// itself: "hooks.events" in ZCode's cli/config.json
+	lists string
+	// on is a switch the agent runs no hook without (ZCode's hooks.enabled,
+	// off by default): turned on when magpie writes a hook and the user
+	// hasn't set it, never when they turned it off
+	on string
+}
+
+// rootKey is the object in the file the events' lists are in.
+func (sp *hookSpec) rootKey() string {
+	if sp.root != "" {
+		return sp.root
+	}
+	return "hooks"
+}
+
+// listPath is where in the file event ev's list is.
+func (sp *hookSpec) listPath(ev string) string {
+	if sp.lists != "" {
+		return sp.lists + "." + ev
+	}
+	return sp.rootKey() + "." + ev
+}
+
+// agyHookSpec is how Antigravity keeps hooks (agy 1.5.14's built-in
+// "Lifecycle Hooks (hooks.json)" doc, the same file for its CLI,
+// Antigravity 2.0 and the IDE): each top-level key of hooks.json is a
+// named hook, {"enabled"?, "<Event>": [...]}, and named hooks of the same
+// event, of different plugins or files, are merged and run in order.
+// PreToolUse and PostToolUse take groups, {matcher, hooks: [{type,
+// command, timeout}]}, the matcher a regex over tool names ("*" for all),
+// each a step type lowercased without CORTEX_STEP_TYPE_ (run_command);
+// SessionStart ("once when a new conversation session starts"), Stop,
+// PreInvocation and PostInvocation take the handlers themselves, timeouts
+// in seconds. A project's is <workspace>/.agents/hooks.json, read once
+// the folder is trusted (trustedWorkspaces in ~/.gemini/antigravity-cli/
+// settings.json; agy logs "loaded 1 named hooks from 1 hooks.json
+// file(s)" then, 0 before). magpie's entries are the named hook "magpie":
+// the user's names are never written in, and an entry already under one
+// of them isn't written again (namedHas), so it never runs twice. Its
+// edit tools aren't named there, so a hook narrowed to edits isn't given; PreInvocation runs before every model
+// call, not once a prompt, so a prompt hook isn't either.
+func agyHookSpec(path string) *hookSpec {
+	return &hookSpec{
+		path: path,
+		events: map[string]string{"turn-end": "Stop", "after-tool": "PostToolUse", "before-tool": "PreToolUse",
+			"session-start": "SessionStart"},
+		native: []string{"SessionStart", "PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"},
+		tools:  map[string]string{"shell": "run_command"},
+		agent:  "agy",
+		root:   "magpie",
+	}
 }
 
 // hookAgents are the agents magpie can give hooks to.
-var hookAgents = []string{"claude", "codex", "cursor", "dsh", "gemini", "grok", "grok-app"}
+var hookAgents = []string{"claude", "codex", "cursor", "dsh", "gemini", "grok", "grok-app", "zcode"}
 
 // grokHookEvents are the events the Grok CLI fires (docs/user-guide/10-hooks.md),
 // shared by Grok Build and the Grok App that runs it. Only the ones magpie
@@ -290,6 +356,29 @@ func codexHookSpec(path string) *hookSpec {
 	}
 }
 
+// zcodeHookSpec is how ZCode keeps hooks (its engine's hooks schema,
+// ZCode 4.1.2's zcode.cjs): in ~/.zcode/cli/config.json, the file its MCP
+// servers are in, under hooks.events.<Event>, Claude Code's groups
+// ({matcher, hooks: [{type: "command", command, timeout}]}, the timeout in
+// seconds, its settings' "超时时间，单位秒"). The events object is strict:
+// these seven are all it takes. A matcher of names and | is matched name
+// by name against its tools' names (Bash, Edit, Write…), and a session
+// start's against its source. Hooks run only while hooks.enabled is true,
+// false by default; a user hook needs no trust (only a workspace's does).
+func zcodeHookSpec(path string) *hookSpec {
+	return &hookSpec{
+		path: path,
+		events: map[string]string{"turn-end": "Stop", "after-tool": "PostToolUse", "before-tool": "PreToolUse",
+			"prompt": "UserPromptSubmit", "session-start": "SessionStart"},
+		native: []string{"SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse",
+			"PostToolUseFailure", "Stop"},
+		tools: map[string]string{"shell": "Bash", "edit": "Edit|Write"},
+		agent: "zcode",
+		lists: "hooks.events",
+		on:    "hooks.enabled",
+	}
+}
+
 func hookSpecFor(t *Target) (*hookSpec, string) {
 	if t.Agent.WSL != "" {
 		return nil, wslNoHooks(t.Agent)
@@ -312,16 +401,7 @@ func hookSpecFor(t *Target) (*hookSpec, string) {
 			ms:    true,
 		}, ""
 	case "cursor":
-		return &hookSpec{
-			path: filepath.Join(home(), ".cursor", "hooks.json"),
-			events: map[string]string{"turn-end": "stop", "after-tool": "postToolUse", "before-tool": "preToolUse",
-				"prompt": "beforeSubmitPrompt", "session-start": "sessionStart"},
-			native: []string{"beforeShellExecution", "afterShellExecution", "beforeMCPExecution", "afterMCPExecution", "beforeReadFile",
-				"afterFileEdit", "beforeSubmitPrompt", "stop", "afterAgentResponse", "afterAgentThought", "sessionStart", "sessionEnd",
-				"preToolUse", "postToolUse", "postToolUseFailure", "subagentStart", "subagentStop", "preCompact"},
-			tools: map[string]string{"shell": "Shell", "edit": "Write"},
-			flat:  true,
-		}, ""
+		return cursorHookSpec(filepath.Join(home(), ".cursor", "hooks.json")), ""
 	case "grok":
 		// Grok Build: [[hooks.<Event>]] tables in ~/.grok/config.toml
 		return grokHookSpec(filepath.Join(grokDir(), "config.toml")), ""
@@ -331,8 +411,23 @@ func hookSpecFor(t *Target) (*hookSpec, string) {
 		return grokHookSpec(t.MCP.Path), ""
 	case "dsh":
 		return dshHookSpec(t)
+	case "zcode":
+		return zcodeHookSpec(t.MCP.Path), ""
 	}
 	return nil, fmt.Sprintf("%s has no hooks magpie can write", t.Agent.Name)
+}
+
+func cursorHookSpec(path string) *hookSpec {
+	return &hookSpec{
+		path: path,
+		events: map[string]string{"turn-end": "stop", "after-tool": "postToolUse", "before-tool": "preToolUse",
+			"prompt": "beforeSubmitPrompt", "session-start": "sessionStart"},
+		native: []string{"beforeShellExecution", "afterShellExecution", "beforeMCPExecution", "afterMCPExecution", "beforeReadFile",
+			"afterFileEdit", "beforeSubmitPrompt", "stop", "afterAgentResponse", "afterAgentThought", "sessionStart", "sessionEnd",
+			"preToolUse", "postToolUse", "postToolUseFailure", "subagentStart", "subagentStop", "preCompact"},
+		tools: map[string]string{"shell": "Shell", "edit": "Write"},
+		flat:  true,
+	}
 }
 
 // event is the agent's own name for h's event, or why it has none.
@@ -372,23 +467,55 @@ func (sp *hookSpec) entry(h *Hook, ev string) json.RawMessage {
 		// theirs, exactly as with a JSON agent's.
 		return json.RawMessage(grokHookBlock(ev, m, h.Command, timeout))
 	}
+	if sp.root != "" {
+		// Antigravity's: flat handlers, grouped under a matcher for a tool's
+		type cmd struct {
+			Type    string `json:"type"`
+			Command string `json:"command"`
+			Timeout int    `json:"timeout,omitempty"`
+		}
+		c := cmd{"command", h.Command, timeout}
+		var v any = c
+		if ev == "PreToolUse" || ev == "PostToolUse" {
+			if m == "" {
+				m = "*"
+			}
+			v = struct {
+				Matcher string `json:"matcher"`
+				Hooks   []cmd  `json:"hooks"`
+			}{m, []cmd{c}}
+		}
+		b, _ := json.Marshal(v)
+		return b
+	}
+	command, shell := h.Command, ""
+	switch {
+	case sp.agent == "claude" && h.Bundle != "":
+		// a plugin's hook, run with the variables Claude Code gives its own
+		command, shell = pluginHookEnv(command, h.Bundle)
+	case sp.agent == "codex" && h.Bundle != "" && strings.HasPrefix(h.Event, "codex:"):
+		// and a Codex plugin's hook (one of Codex's own events) the
+		// variables Codex gives its own
+		command = codexPluginHookEnv(command, h.Bundle)
+	}
 	var v any
 	if sp.flat {
 		v = struct {
 			Command string `json:"command"`
 			Timeout int    `json:"timeout,omitempty"`
 			Matcher string `json:"matcher,omitempty"`
-		}{h.Command, timeout, m}
+		}{command, timeout, m}
 	} else {
 		type cmd struct {
 			Type    string `json:"type"`
 			Command string `json:"command"`
 			Timeout int    `json:"timeout,omitempty"`
+			Shell   string `json:"shell,omitempty"`
 		}
 		v = struct {
 			Matcher string `json:"matcher,omitempty"`
 			Hooks   []cmd  `json:"hooks"`
-		}{m, []cmd{{"command", h.Command, timeout}}}
+		}{m, []cmd{{"command", command, timeout, shell}}}
 	}
 	b, _ := json.Marshal(v)
 	return b
@@ -435,8 +562,15 @@ func sameHookFamily(a, b string) bool {
 	if a == b {
 		return true
 	}
-	return (a == "grok" || a == "grok-app") && (b == "grok" || b == "grok-app")
+	both := func(x, y string) bool { return (a == x || a == y) && (b == x || b == y) }
+	// the Antigravity CLI and Antigravity 2.0 read one hooks.json
+	return both("grok", "grok-app") || both("agy", "antigravity")
 }
+
+// ownEventAgents are the agents a hook can be given an event of its own
+// for: every agent magpie writes hooks for, and Antigravity, whose hooks
+// magpie writes in a project only (agyHookSpec).
+var ownEventAgents = append(slices.Clone(hookAgents), "agy")
 
 func (h *Hook) check() error {
 	if err := checkName("hook", h.Name); err != nil {
@@ -452,7 +586,7 @@ func (h *Hook) check() error {
 		return errors.New("a hook's timeout is between 0 (the agent's own) and 86400 seconds")
 	}
 	if a, ev, ok := strings.Cut(h.Event, ":"); ok {
-		if !slices.Contains(hookAgents, a) || ev == "" {
+		if !slices.Contains(ownEventAgents, a) || ev == "" {
 			return fmt.Errorf("no event called %s", h.Event)
 		}
 		for _, x := range h.Agents {
@@ -521,18 +655,45 @@ func readHooksFile(path string) ([]byte, error) {
 
 // hookList is the list the file has under hooks.<ev>.
 func hookList(doc []byte, path, ev string) ([]json.RawMessage, error) {
-	r := gjson.GetBytes(doc, "hooks."+ev)
+	return hookListAt(doc, path, "hooks."+ev)
+}
+
+// hookListAt is the list the file has at at (a gjson path).
+func hookListAt(doc []byte, path, at string) ([]json.RawMessage, error) {
+	r := gjson.GetBytes(doc, at)
 	if !r.Exists() {
 		return nil, nil
 	}
 	if !r.IsArray() {
-		return nil, fmt.Errorf("%s: hooks.%s isn't a list", path, ev)
+		return nil, fmt.Errorf("%s: %s isn't a list", path, at)
 	}
 	var list []json.RawMessage
 	if err := json.Unmarshal([]byte(r.Raw), &list); err != nil {
-		return nil, fmt.Errorf("%s: hooks.%s: %w", path, ev, err)
+		return nil, fmt.Errorf("%s: %s: %w", path, at, err)
 	}
 	return list, nil
+}
+
+// namedHas is whether a named hooks file (Antigravity's) already runs
+// entry at event ev under a hook other than own: the user's or the
+// repository's own. It isn't written again, or the command would run
+// twice (#7507).
+func namedHas(doc []byte, own, ev string, entry json.RawMessage) bool {
+	c := canonical(entry)
+	found := false
+	gjson.ParseBytes(doc).ForEach(func(k, v gjson.Result) bool {
+		if k.String() == own || !v.IsObject() || v.Get("enabled").Type == gjson.False {
+			return true // magpie's own, or one turned off
+		}
+		v.Get(gjson.Escape(ev)).ForEach(func(_, e gjson.Result) bool {
+			if canonical([]byte(e.Raw)) == c {
+				found = true
+			}
+			return !found
+		})
+		return !found
+	})
+	return found
 }
 
 // grokHookBlocks reads the [[hooks.<ev>]] blocks a Grok config.toml has, each
@@ -774,7 +935,7 @@ func (w *hookWrite) run() (recs []HookEntry, changed, ok bool) {
 		if sp.toml {
 			x, err = grokHookBlocks(sp.path, ev)
 		} else {
-			x, err = hookList(doc, sp.path, ev)
+			x, err = hookListAt(doc, sp.path, sp.listPath(ev))
 		}
 		if err == nil {
 			lists[ev] = x
@@ -855,6 +1016,9 @@ func (w *hookWrite) run() (recs []HookEntry, changed, ok bool) {
 		if i := find(w.ev, w.entry); i >= 0 {
 			continue
 		}
+		if sp.root != "" && namedHas(doc, sp.root, w.ev, w.entry) {
+			continue
+		}
 		add[w.ev] = append(add[w.ev], w.entry)
 		added = append(added, HookEntry{Name: w.h.Name, Event: w.ev, Entry: w.entry})
 	}
@@ -925,9 +1089,9 @@ func (w *hookWrite) run() (recs []HookEntry, changed, ok bool) {
 		next = append(next, add[ev]...)
 		moved[ev] = m
 		if len(next) == 0 {
-			del = append(del, "hooks."+ev)
+			del = append(del, sp.listPath(ev))
 		} else {
-			set = append(set, edit.KV{Path: "hooks." + ev, Value: next})
+			set = append(set, edit.KV{Path: sp.listPath(ev), Value: next})
 		}
 	}
 	if err := keep(sp.path); err != nil {
@@ -963,11 +1127,20 @@ func (w *hookWrite) run() (recs []HookEntry, changed, ok bool) {
 	if sp.flat && !gjson.GetBytes(jsonc.ToJSON(edit.TrimBOM(raw)), "version").Exists() {
 		set = append(set, edit.KV{Path: "version", Value: 1})
 	}
+	if sp.on != "" && len(add) > 0 && !gjson.GetBytes(jsonc.ToJSON(edit.TrimBOM(raw)), sp.on).Exists() {
+		// a hook given is one that runs; a switch the user set is theirs
+		set = append(set, edit.KV{Path: sp.on, Value: true})
+	}
 	out, err := edit.PatchJSON(raw, set, del)
+	if err == nil && len(del) > 0 && len(set) == 0 && sp.lists != "" {
+		if h := gjson.GetBytes(jsonc.ToJSON(edit.TrimBOM(out)), sp.lists); h.IsObject() && len(h.Map()) == 0 {
+			out, err = edit.PatchJSON(out, nil, []string{sp.lists})
+		}
+	}
 	if err == nil && len(del) > 0 && len(set) == 0 {
 		// a hooks object left empty by magpie goes with what it held
-		if h := gjson.GetBytes(jsonc.ToJSON(edit.TrimBOM(out)), "hooks"); h.IsObject() && len(h.Map()) == 0 {
-			out, err = edit.PatchJSON(out, nil, []string{"hooks"})
+		if h := gjson.GetBytes(jsonc.ToJSON(edit.TrimBOM(out)), sp.rootKey()); h.IsObject() && len(h.Map()) == 0 {
+			out, err = edit.PatchJSON(out, nil, []string{sp.rootKey()})
 		}
 	}
 	if err == nil {
@@ -1051,7 +1224,7 @@ func codexRekey(cfg, hooksPath string, moved map[string]map[int]int) (func() err
 			State map[string]any `toml:"state"`
 		} `toml:"hooks"`
 	}
-	if err := toml.Unmarshal(edit.TOMLWithout(raw, "projects"), &whole); err != nil {
+	if err := edit.UnmarshalTOML(edit.TOMLWithout(raw, "projects"), &whole); err != nil {
 		return nil, fmt.Errorf("%s: %w", cfg, err)
 	}
 	labels := map[string]map[int]int{}
@@ -1173,6 +1346,10 @@ func hooksOff(t *Target, sp *hookSpec) bool {
 	case "codex":
 		f, _ := edit.GetTOMLTable(filepath.Join(codexDir(), "config.toml"), "features")
 		return f["hooks"] == "false"
+	case "zcode":
+		// unset is turned on with magpie's first hook (hookWrite)
+		v, _ := edit.GetJSON(sp.path, "hooks.enabled")
+		return v == "false"
 	}
 	return false
 }
@@ -1264,7 +1441,8 @@ func SomeHooksAgents(names, agents []string, on bool) (*Result, error) {
 // hookTakes is whether agent a can be given h.
 func hookTakes(h *Hook, a string) bool {
 	if x, _, ok := strings.Cut(h.Event, ":"); ok {
-		return sameHookFamily(x, a)
+		// Antigravity's own events go to a project's hooks.json alone
+		return sameHookFamily(x, a) && slices.Contains(hookAgents, a)
 	}
 	if h.Event == "session-start" {
 		if _, err := startMatcher(a, h.Matcher); err != nil {
@@ -1318,6 +1496,9 @@ type HookView struct {
 	Native map[string]string `json:"native,omitempty"`
 	// Problems are the agents it couldn't be given to, and why
 	Problems map[string]string `json:"problems,omitempty"`
+	// ProjectNo is, for each agent magpie gives hooks only in a project
+	// (Antigravity), why it can't be given this one there: "" when it can
+	ProjectNo map[string]string `json:"projectNo,omitempty"`
 }
 
 // HookAgentView is an agent the Hooks tab lists.
@@ -1368,6 +1549,17 @@ func (l *Library) hooksView(targets []*Target, asleep []*agent.Agent, of func(st
 		c := *h
 		c.Agents = orNone(c.Agents)
 		hv := HookView{Hook: &c, Native: map[string]string{}, Problems: of("hook:" + h.Name)}
+		for _, t := range targets {
+			if id := t.Agent.ID; projectHookID(id) == "agy" && t.Agent.WSL == "" {
+				if hv.ProjectNo == nil {
+					hv.ProjectNo = map[string]string{}
+				}
+				hv.ProjectNo[id] = ""
+				if err := projectHookWhyNot(h, id); err != nil {
+					hv.ProjectNo[id] = err.Error()
+				}
+			}
+		}
 		for id, sp := range specs {
 			if ev, err := sp.event(id, h); err == nil {
 				hv.Native[id] = ev
